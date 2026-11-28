@@ -1,0 +1,38 @@
+# При создании тега вида v1.0.0 собирает portable-exe на Windows
+# и прикладывает его к релизу на GitHub. Можно запустить и вручную (Actions → Run workflow).
+name: Build & Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Tests
+        run: python tests/test_logic.py
+      - name: Build portable exe
+        run: |
+          pip install pyinstaller
+          pyinstaller --onefile --clean --name PingDNS-Portable pingdns.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PingDNS-Portable
+          path: dist/PingDNS-Portable.exe
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/PingDNS-Portable.exe
+          generate_release_notes: true
+          body_path: release_notes.md
