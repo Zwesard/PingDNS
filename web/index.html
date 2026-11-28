@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="ru" class="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PingDNS</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='10' fill='%2307172f'/%3E%3Ccircle cx='18' cy='18' r='4' fill='%232dd4bf'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<main class="shell">
+  <header class="top">
+    <div class="brand">
+      <svg viewBox="0 0 36 36" class="logo" aria-hidden="true">
+        <defs>
+          <linearGradient id="bg" x1="4" y1="2" x2="31" y2="34" gradientUnits="userSpaceOnUse"><stop stop-color="#07172f"/><stop offset="1" stop-color="#020817"/></linearGradient>
+          <linearGradient id="mk" x1="8" y1="6" x2="29" y2="31" gradientUnits="userSpaceOnUse"><stop stop-color="#2dd4bf"/><stop offset="1" stop-color="#14b8a6"/></linearGradient>
+        </defs>
+        <rect width="36" height="36" rx="10" fill="url(#bg)"/>
+        <path d="M18 5.2c3.5 2.7 7 4.3 11 5.1v7.1c0 6-3.7 10.7-11 13.5C10.7 28.1 7 23.4 7 17.4v-7.1c4-.8 7.5-2.4 11-5.1Z" fill="none" stroke="url(#mk)" stroke-width="2.2" stroke-linejoin="round"/>
+        <path d="M12.5 18.5h3l1.6-4.2 2.6 8 1.7-3.8h2.1" fill="none" stroke="#5eead4" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <div><h1>PingDNS</h1><p>Скорость и честность DNS</p></div>
+    </div>
+    <nav class="tabs" aria-label="Разделы">
+      <button data-view="results" class="on"><i data-i="gauge"></i>Результаты</button>
+      <button data-view="reco"><i data-i="shield"></i>Рекомендации</button>
+      <button data-view="diag"><i data-i="logs"></i>Диагностика <span id="warnBadge" class="badge danger" hidden></span></button>
+      <button data-view="settings"><i data-i="gear"></i>Настройки</button>
+    </nav>
+    <div class="right"><span id="pill" class="pill"><i data-i="radar"></i><span id="pillText">Готов</span></span></div>
+  </header>
+
+  <!-- Результаты -->
+  <section id="v-results" class="view">
+    <div class="cards" id="cards"></div>
+    <div class="card">
+      <div class="toolbar">
+        <button id="btnRun" class="btn primary"><i data-i="play"></i><span>Запустить тест</span></button>
+        <input id="search" class="input" type="search" placeholder="Поиск: имя, IP, провайдер…">
+        <div class="chips" id="chips">
+          <button data-f="all" class="on">Все</button><button data-f="clean">Честные</button><button data-f="ru">Россия</button><button data-f="enc">DoH/DoT</button><button data-f="filter">Фильтры</button>
+        </div>
+        <select id="sort" class="input">
+          <option value="best">Сначала быстрые</option><option value="cached">По кэшу</option><option value="uncached">Без кэша</option><option value="ru">По .ru</option><option value="loss">По потерям</option><option value="name">По названию</option>
+        </select>
+        <a id="btnCsv" class="btn ghost" href="#"><i data-i="download"></i>CSV</a>
+      </div>
+      <div class="progress" id="progress"><span></span></div>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th class="n">#</th><th>DNS</th><th>Провайдер</th><th class="r">Кэш, мс</th><th class="r">Без кэша</th><th class="r">.ru</th><th class="r">Потери</th><th>Проверки</th><th>Шифр.</th><th class="r">Итог, мс</th><th></th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- Рекомендации -->
+  <section id="v-reco" class="view" hidden>
+    <div id="recos"></div>
+    <div class="card pad">
+      <h2>Почему это важно именно в России</h2>
+      <ul class="plain">
+        <li><b>Подмена DNS у провайдеров.</b> Многие операторы отвечают на запросы к заблокированным сайтам заглушкой или NXDOMAIN, а в части сетей перехватывают и обычные запросы к 8.8.8.8, 1.1.1.1 и т.п. Тест это ловит: сравнивает ответы по сайтам из реестра блокировок и ищет «один IP на разные сайты».</li>
+        <li><b>Шифрованный DNS (DoH/DoT)</b> не даёт провайдеру прочитать или подменить запрос по пути. Если в колонке «Шифр.» стоит время — канал в вашей сети работает; если «✗» — вероятно, он режется, оставайтесь на UDP.</li>
+        <li><b>DNS — это не весь обход блокировок.</b> Часть ресурсов закрыта по IP и через DPI (по SNI): смена DNS их не откроет, но уберёт блокировки «на уровне имён» и ускорит загрузку страниц.</li>
+        <li><b>Расстояние решает.</b> Для .ru-сайтов важна задержка до узла. Колонка «.ru» меряет именно её: у anycast-сервисов быстрее тот, чей узел ближе к вашему провайдеру, поэтому лучший сервер у каждого свой — измеряйте у себя.</li>
+        <li><b>Российские DNS (Яндекс, SkyDNS, Comss.one…)</b> часто быстрее для .ru, но как российские сервисы, как правило, исполняют реестр блокировок. Зарубежные честные серверы чаще отдают настоящие адреса — выбирайте по результатам теста.</li>
+      </ul>
+    </div>
+    <div class="card pad">
+      <h2>Как сделан тест</h2>
+      <ul class="plain">
+        <li><b>Из GRC DNS Benchmark:</b> три замера — из кэша, новые домены без кэша и зоны .ru; надёжность (потери); итог — среднее трёх замеров, как «Best» в версии 2.</li>
+        <li><b>Из namebench:</b> проверка доступности перед тестом, поиск подмены NXDOMAIN (домен <code>.invalid</code>), проверки цензуры, настоящие домены вместо искусственных.</li>
+        <li><b>Свои проверки:</b> DNSSEC (флаг AD), сравнение ответов по заблокированным в РФ сайтам, DoT/DoH из вашей сети.</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- Диагностика -->
+  <section id="v-diag" class="view" hidden>
+    <div class="card pad"><h2>Журнал</h2><div id="log" class="log"></div></div>
+  </section>
+
+  <!-- Настройки -->
+  <section id="v-settings" class="view" hidden>
+    <div class="grid2">
+      <div class="card pad">
+        <h2>Параметры теста</h2>
+        <label class="field">Запросов в каждой серии <input id="oQueries" class="input" type="number" min="2" max="15" value="5"></label>
+        <label class="field">Таймаут запроса, мс <input id="oTimeout" class="input" type="number" min="300" max="8000" step="100" value="1500"></label>
+        <label class="field">Параллельных проверок <input id="oWorkers" class="input" type="number" min="1" max="32" value="8"></label>
+        <label class="check"><input id="oEnc" type="checkbox" checked> Проверять DoT и DoH</label>
+        <p class="muted">Меньше параллельных проверок — точнее замеры на слабом роутере.</p>
+      </div>
+      <div class="card pad">
+        <h2>Свои DNS</h2>
+        <p class="muted">По одному адресу в строке: <code>192.168.1.1</code> или <code>10.0.0.1:5353</code>. Они попадут в тот же список.</p>
+        <textarea id="oCustom" class="input" rows="6" placeholder="1.2.3.4&#10;5.6.7.8"></textarea>
+      </div>
+    </div>
+  </section>
+
+  <footer><span>PingDNS работает локально: запросы идут с вашего компьютера напрямую к DNS-серверам, данные никуда не отправляются.</span><span>v{{VERSION}} · <a href="#" id="btnQuit">Выйти</a></span></footer>
+</main>
+
+<aside id="drawer" class="drawer" hidden><div class="scrim"></div><div class="sheet"><div id="sheetBody"></div></div></aside>
+<div id="toast" class="toast" hidden></div>
+<script>window.PD={token:"{{TOKEN}}"};</script>
+<script src="/app.js"></script>
+</body>
+</html>

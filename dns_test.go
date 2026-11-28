@@ -1,0 +1,171 @@
+package main
+
+import (
+	"context"
+	"encoding/binary"
+	"net"
+	"strings"
+	"testing"
+	"time"
+)
+
+// startMockDNS поднимает локальный DNS: .invalid/.example.com/pd* → NXDOMAIN, два «заблокированных» сайта → 10.10.10.10.
+func startMockDNS(t *testing.T, hijack bool) (string, int) {
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pc.Close() })
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			n, addr, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			q := append([]byte(nil), buf[:n]...)
+			name, _, end := parseQuestion(q)
+			if name == "" {
+				continue
+			}
+			sum := 0
+			for _, c := range name {
+				sum += int(c)
+			}
+			ip := net.IPv4(93, 184, byte(len(name)), byte(sum%250))
+			rcode := 0
+			switch {
+			case name == "rutracker.org" || name == "linkedin.com":
+				ip = net.IPv4(10, 10, 10, 10)
+			case strings.HasSuffix(name, ".invalid") || strings.HasPrefix(name, "pd"):
+				if !hijack {
+					rcode = 3
+				}
+			}
+			flags := uint16(0x8180) | uint16(rcode)
+			if name == "cloudflare.com" {
+				flags |= 0x0020
+			}
+			an := uint16(1)
+			if rcode == 3 {
+				an = 0
+			}
+			resp := make([]byte, 12, 64)
+			copy(resp, q[:2])
+			binary.BigEndian.PutUint16(resp[2:], flags)
+			binary.BigEndian.PutUint16(resp[4:], 1)
+			binary.BigEndian.PutUint16(resp[6:], an)
+			resp = append(resp, q[12:end]...)
+			if an == 1 {
+				resp = append(resp, 0xC0, 0x0C, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4)
+				resp = append(resp, ip.To4()...)
+			}
+			pc.WriteTo(resp, addr)
+		}
+	}()
+	a := pc.LocalAddr().(*net.UDPAddr)
+	return a.IP.String(), a.Port
+}
+
+func TestWire(t *testing.T) {
+	id, pkt := buildQuery("example.com", TypeA, true)
+	if binary.BigEndian.Uint16(pkt) != id {
+		t.Fatal("id")
+	}
+	name, typ, _ := parseQuestion(pkt)
+	if name != "example.com" || typ != TypeA {
+		t.Fatalf("question: %q %d", name, typ)
+	}
+	if _, err := parseMsg(pkt); err == nil {
+		t.Fatal("запрос не должен считаться ответом")
+	}
+}
+
+func TestBenchClean(t *testing.T) {
+	ip, port := startMockDNS(t, false)
+	o := Options{Queries: 3, TimeoutMs: 500}
+	o.norm()
+	r := benchServer(context.Background(), Server{ID: ip, Name: "mock", IPs: []string{ip}, Port: port}, o)
+	if r.Status != "done" || r.Loss != 0 || r.Cached == nil || r.Uncached == nil || r.RU == nil {
+		t.Fatalf("%+v", r)
+	}
+	if r.Hijack || !r.DNSSEC {
+		t.Fatalf("hijack=%v dnssec=%v", r.Hijack, r.DNSSEC)
+	}
+	if len(r.Dom) != len(blockProbe) {
+		t.Fatalf("dom %d", len(r.Dom))
+	}
+}
+
+func TestHijackAndBlock(t *testing.T) {
+	var rs []Result
+	for i := 0; i < 4; i++ {
+		ip, port := startMockDNS(t, i == 0)
+		o := Options{Queries: 2, TimeoutMs: 500}
+		o.norm()
+		rs = append(rs, benchServer(context.Background(), Server{ID: ip + ":" + string(rune('a'+i)), Name: "m", IPs: []string{ip}, Port: port}, o))
+	}
+	// «настоящий» ответ для rutracker/linkedin даёт только один сервер — подменим руками
+	for _, d := range []string{"rutracker.org", "linkedin.com"} {
+		for i := 1; i < 4; i++ {
+			rs[i].Dom[d] = DomAns{Got: true, IPs: []string{"1.2." + string(rune('0'+len(d)%9)) + "." + string(rune('0'+i))}}
+		}
+	}
+	rs = finalize(rs)
+	var hij, blk int
+	for _, r := range rs {
+		if r.Hijack {
+			hij++
+		}
+		if len(r.Blocked) > 0 {
+			blk++
+		}
+	}
+	if hij != 1 {
+		t.Fatalf("hijack=%d", hij)
+	}
+	if blk != 1 {
+		t.Fatalf("blocked=%d (ожидали 1: сервер с 10.10.10.10)", blk)
+	}
+}
+
+func TestDownAndCancel(t *testing.T) {
+	o := Options{Queries: 2, TimeoutMs: 300}
+	o.norm()
+	start := time.Now()
+	r := benchServer(context.Background(), Server{ID: "127.0.0.1", IPs: []string{"127.0.0.1"}, Port: 1}, o)
+	if r.Status != "down" || time.Since(start) > 4*time.Second {
+		t.Fatalf("%s %v", r.Status, time.Since(start))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if r := benchServer(ctx, Server{IPs: []string{"127.0.0.1"}, Port: 1}, o); r.Status != "pending" {
+		t.Fatal("отмена")
+	}
+}
+
+func TestScoreAndRank(t *testing.T) {
+	mkr := func(id string, c, u, ru float64, loss float64) Result {
+		return Result{Server: Server{ID: id, Provider: id}, Status: "done", Cached: &Stat{Med: c, N: 3}, Uncached: &Stat{Med: u, N: 3}, RU: &Stat{Med: ru, N: 3}, Loss: loss}
+	}
+	rs := finalize([]Result{mkr("slow", 50, 100, 90, 0), {Server: Server{ID: "pend"}, Status: "pending"}, mkr("fast", 10, 30, 40, 0), mkr("lossy", 5, 20, 20, 50)})
+	if rs[0].ID != "fast" || rs[0].Rank != 1 || rs[len(rs)-1].ID != "pend" {
+		t.Fatalf("порядок: %v %v %v", rs[0].ID, rs[1].ID, rs[2].ID)
+	}
+	if rec := recommend(rs, nil); len(rec) == 0 || rec[0].ID != "fast" {
+		t.Fatalf("reco %+v", rec)
+	}
+}
+
+func TestBuildListCustom(t *testing.T) {
+	l := buildList([]string{"1.2.3.4", "5.6.7.8:5353", "bad", "1.1.1.1"})
+	var c int
+	for _, s := range l {
+		if s.Custom {
+			c++
+		}
+	}
+	if c != 2 {
+		t.Fatalf("custom=%d", c)
+	}
+}

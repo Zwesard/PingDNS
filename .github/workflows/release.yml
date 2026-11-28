@@ -1,4 +1,4 @@
-# При создании тега вида v1.0.0 собирает portable-exe на Windows
+# При создании тега вида v2.0.0 прогоняет тесты, собирает portable-exe для Windows
 # и прикладывает его к релизу на GitHub. Можно запустить и вручную (Actions → Run workflow).
 name: Build & Release
 on:
@@ -12,19 +12,24 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
-    env:
-      PYTHONUTF8: "1"
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-go@v5
         with:
-          python-version: "3.12"
-      - name: Tests
-        run: python tests/test_logic.py
+          go-version: "1.22"
+      - name: Vet & tests
+        run: |
+          go vet ./...
+          go test ./...
       - name: Build portable exe
         run: |
-          pip install pyinstaller
-          pyinstaller --onefile --clean --name PingDNS-Portable pingdns.py
+          VERSION="${GITHUB_REF_NAME#v}"
+          [ "${GITHUB_REF_TYPE}" = "tag" ] || VERSION="dev"
+          mkdir -p dist
+          go build -trimpath -ldflags "-s -w -H=windowsgui -X main.Version=${VERSION}" -o dist/PingDNS-Portable.exe .
       - uses: actions/upload-artifact@v4
         with:
           name: PingDNS-Portable
