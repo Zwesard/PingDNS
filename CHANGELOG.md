@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.1
+- Адреса сверены с официальными источниками: Control D, LibreDNS, UncensoredDNS — подтверждены.
+- XBOX-DNS: обновлены адреса (111.88.96.50 / 111.88.96.51).
+- UncensoredDNS: убран неподтверждённый DoH-адрес, оставлен DoT.
+
 ## 2.0.0
 Полностью переписан на Go (один portable-файл, без установки и без Python).
 - Сканер 36 публичных DNS-адресов: Cloudflare, Google, Quad9, Яндекс, AdGuard, OpenDNS, CleanBrowsing, Comss.one и др.
