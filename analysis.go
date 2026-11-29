@@ -210,6 +210,9 @@ func explain(r *Result, sys *Result, first bool) Reco {
 	case r.DoHRes != nil || r.DoTRes != nil:
 		warn("DoH/DoT у сервера есть, но в вашей сети не прошли (возможна блокировка) — используйте обычный DNS по UDP.")
 	}
+	if r.V6 != nil {
+		add("Работает и по IPv6 (%.0f мс из кэша).", r.V6.Med)
+	}
 	if hasTag(r.Server, "ru") {
 		warn("Российский сервис: близко и быстро для .ru, но, как правило, исполняет реестр блокировок РФ.")
 	}

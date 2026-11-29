@@ -42,6 +42,7 @@ function checks(r) {
   if (r.status !== "done") return r.status === "down" ? '<span class="badge danger">нет ответа</span>' : "";
   let h = r.dnssec ? '<span class="badge ok" title="Сервер проверяет подпись DNSSEC">DNSSEC</span>' : "";
   h += r.hijack ? `<span class="badge danger" title="На несуществующий домен возвращает адрес ${esc(r.hijackIp)}">подмена NXDOMAIN</span>` : '<span class="badge ok" title="Несуществующие домены дают NXDOMAIN">честный</span>';
+  if (r.v6) h += `<span class="badge ok" title="IPv6: ${fmt(r.v6.med)} мс из кэша">v6 ${fmt(r.v6.med)}</span>`;
   if (r.blockedOf) h += (r.blocked || []).length ? `<span class="badge danger" title="Подменены/не открываются: ${esc(r.blocked.join(", "))}">РФ-блок ${r.blocked.length}/${r.blockedOf}</span>` : `<span class="badge ok" title="Сайты из реестра блокировок возвращают настоящие адреса">РФ ✓</span>`;
   return h;
 }
@@ -145,7 +146,7 @@ function drawer(id, keep) {
     <div class="kv"><span>UDP/TCP 53</span><span class="v">${esc(r.id)}:${r.port || 53}</span><span class="badge ${r.status === "done" ? "ok" : "danger"}">${r.status === "done" ? "работает" : r.status === "down" ? "нет ответа" : "—"}</span></div>
     ${r.dot ? `<div class="kv"><span>DoT :853</span><span class="v">${esc(r.dot)}</span><span class="badge ${r.dotRes?.ok ? "ok" : "warn"}">${r.dotRes?.ok ? "работает" : r.dotRes ? "✗" : "—"}</span></div><div class="muted" style="margin:-2px 0 4px 4px">${enc(r.dotRes)}</div>` : ""}
     ${r.doh ? `<div class="kv"><span>DoH :443</span><span class="v">${esc(r.doh)}</span><span class="badge ${r.dohRes?.ok ? "ok" : "warn"}">${r.dohRes?.ok ? "работает" : r.dohRes ? "✗" : "—"}</span></div><div class="muted" style="margin:-2px 0 4px 4px">${enc(r.dohRes)}</div>` : ""}
-    ${r.status === "done" ? `<h4>Замеры (мин / медиана / макс)</h4><div class="muted" style="line-height:1.9">${st("Из кэша", r.cached)}<br>${st("Новые домены", r.uncached)}<br>${st("Зоны .ru", r.ru)}<br>Потери: ${r.loss.toFixed(0)}% · DNSSEC: ${r.dnssec ? "да" : "нет"} · Подмена NXDOMAIN: ${r.hijack ? "ДА (" + esc(r.hijackIp) + ")" : "нет"}<br>Сайты из реестра блокировок: ${r.blockedOf ? (r.blocked.length ? "подменены " + esc(r.blocked.join(", ")) : "настоящие адреса") : "нет данных"}</div>` : ""}
+    ${r.status === "done" ? `<h4>Замеры (мин / медиана / макс)</h4><div class="muted" style="line-height:1.9">${st("Из кэша", r.cached)}<br>${st("Новые домены", r.uncached)}<br>${st("Зоны .ru", r.ru)}<br>${r.v6 ? st("IPv6, из кэша", r.v6) + "<br>" : ""}Потери: ${r.loss.toFixed(0)}% · DNSSEC: ${r.dnssec ? "да" : "нет"} · Подмена NXDOMAIN: ${r.hijack ? "ДА (" + esc(r.hijackIp) + ")" : "нет"}<br>Сайты из реестра блокировок: ${r.blockedOf ? (r.blocked.length ? "подменены " + esc(r.blocked.join(", ")) : "настоящие адреса") : "нет данных"}</div>` : ""}
     ${reco ? `<h4>Почему рекомендуем</h4><ul class="ok">${(reco.reasons || []).map(x => `<li>${esc(x)}</li>`).join("")}</ul>${(reco.warns || []).length ? `<ul class="wn">${reco.warns.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}` : ""}
     ${S.os === "windows" && r.status === "done" ? `<h4>Применить автоматически</h4><div class="muted">Сменит DNS на всех активных физических адаптерах. Windows запросит права администратора; прежние настройки сохраняются, вернуть их можно кнопкой «Откатить DNS».</div>
     ${r.dohRes?.ok ? `<label class="check"><input id="applyDoh" type="checkbox" ${applyDoh ? "checked" : ""}> Включить ещё и DoH (Windows 11)</label>` : ""}
@@ -164,14 +165,14 @@ function closeDrawer() { sel = null; $("#drawer").hidden = true; }
 /* ---- настройки ---- */
 const OPT_IDS = { queries: "#oQueries", timeoutMs: "#oTimeout", workers: "#oWorkers" };
 function getOpts() {
-  const o = { encrypted: $("#oEnc").checked, custom: $("#oCustom").value.split("\n").map(s => s.trim()).filter(Boolean) };
+  const o = { encrypted: $("#oEnc").checked, ipv6: $("#oV6").checked, custom: $("#oCustom").value.split("\n").map(s => s.trim()).filter(Boolean) };
   for (const k in OPT_IDS) o[k] = +$(OPT_IDS[k]).value;
   return o;
 }
 function loadOpts() {
   try { const o = JSON.parse(localStorage.getItem("pingdns.opts")); if (!o) return;
     for (const k in OPT_IDS) if (o[k]) $(OPT_IDS[k]).value = o[k];
-    $("#oEnc").checked = o.encrypted !== false; $("#oCustom").value = (o.custom || []).join("\n"); } catch { }
+    $("#oEnc").checked = o.encrypted !== false; $("#oV6").checked = o.ipv6 !== false; $("#oCustom").value = (o.custom || []).join("\n"); } catch { }
 }
 function saveOpts() { try { localStorage.setItem("pingdns.opts", JSON.stringify(getOpts())); } catch { } }
 

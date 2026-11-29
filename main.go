@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-var Version = "2.1.0"
+var Version = "2.2.0"
 
 //go:embed web
 var webFS embed.FS
@@ -130,6 +130,17 @@ func (a *App) start(o Options) bool {
 	a.started, a.ended = time.Now(), time.Time{}
 	ctx, cancel := context.WithCancel(context.Background())
 	a.cancel = cancel
+	a.mu.Unlock()
+	if o.IPv6 {
+		if detectV6(ctx, time.Duration(o.TimeoutMs)*time.Millisecond) {
+			a.logf("info", "IPv6 доступен — проверяю IPv6-адреса")
+		} else {
+			o.IPv6 = false
+			a.logf("info", "IPv6 у вас не работает — IPv6-адреса пропущены")
+		}
+	}
+	a.mu.Lock()
+	a.opts = o
 	a.mu.Unlock()
 	a.logf("info", "Старт: %d адресов, %d запросов в серии, таймаут %d мс, потоков %d", len(list), o.Queries, o.TimeoutMs, o.Workers)
 
@@ -370,13 +381,16 @@ func (a *App) routes(addr, token string) http.Handler {
 		w.Header().Set("Content-Disposition", `attachment; filename="pingdns-results.csv"`)
 		w.Write([]byte("\xEF\xBB\xBF"))
 		cw := csv.NewWriter(w)
-		cw.Write([]string{"Rank", "Name", "Provider", "Country", "IP", "Cached ms", "Uncached ms", "RU ms", "Loss %", "Score ms", "DNSSEC", "NXDOMAIN hijack", "Blocked probes", "DoT warm ms", "DoH warm ms"})
+		cw.Write([]string{"Rank", "Name", "Provider", "Country", "IP", "Cached ms", "Uncached ms", "RU ms", "Loss %", "Score ms", "DNSSEC", "NXDOMAIN hijack", "Blocked probes", "DoT warm ms", "DoH warm ms", "IPv6 ms"})
 		f := func(x float64) string { return strconv.FormatFloat(x, 'f', 1, 64) }
 		for _, r := range st.Results {
 			if r.Status != "done" {
 				continue
 			}
-			dot, doh := "", ""
+			dot, doh, v6 := "", "", ""
+			if r.V6 != nil {
+				v6 = f(r.V6.Med)
+			}
 			if r.DoTRes != nil && r.DoTRes.OK {
 				dot = f(r.DoTRes.WarmMs)
 			}
@@ -384,7 +398,7 @@ func (a *App) routes(addr, token string) http.Handler {
 				doh = f(r.DoHRes.WarmMs)
 			}
 			cw.Write([]string{strconv.Itoa(r.Rank), r.Name, r.Provider, r.Country, r.ID, f(med(r.Cached)), f(med(r.Uncached)), f(med(r.RU)), f(r.Loss), f(r.Score),
-				strconv.FormatBool(r.DNSSEC), strconv.FormatBool(r.Hijack), fmt.Sprintf("%d/%d", len(r.Blocked), r.BlockedN), dot, doh})
+				strconv.FormatBool(r.DNSSEC), strconv.FormatBool(r.Hijack), fmt.Sprintf("%d/%d", len(r.Blocked), r.BlockedN), dot, doh, v6})
 		}
 		cw.Flush()
 	})

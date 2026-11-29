@@ -11,7 +11,13 @@ import (
 
 // startMockDNS поднимает локальный DNS: .invalid/.example.com/pd* → NXDOMAIN, два «заблокированных» сайта → 10.10.10.10.
 func startMockDNS(t *testing.T, hijack bool) (string, int) {
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	return startMock(t, "udp", "127.0.0.1:0", hijack)
+}
+
+func startMockDNS6(t *testing.T) (string, int) { return startMock(t, "udp6", "[::1]:0", false) }
+
+func startMock(t *testing.T, network, listen string, hijack bool) (string, int) {
+	pc, err := net.ListenPacket(network, listen)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,5 +173,44 @@ func TestBuildListCustom(t *testing.T) {
 	}
 	if c != 2 {
 		t.Fatalf("custom=%d", c)
+	}
+}
+
+func TestBenchIPv6(t *testing.T) {
+	pc, err := net.ListenPacket("udp6", "[::1]:0")
+	if err != nil {
+		t.Skip("нет IPv6 loopback")
+	}
+	pc.Close()
+	// поднимаем mock на ::1 тем же обработчиком, что и для IPv4
+	ip, port := startMockDNS6(t)
+	o := Options{Queries: 3, TimeoutMs: 500, IPv6: true}
+	o.norm()
+	r := benchServer(context.Background(), Server{ID: "127.0.0.1", IPs: []string{"127.0.0.1"}, IPv6: []string{ip}, Port: port}, o)
+	// IPv4-адрес в тесте недоступен (порт чужой) — важно, что IPv6-замер выполнился независимо
+	if r.V6 == nil || r.V6.N != 3 {
+		t.Fatalf("v6: %+v status=%s", r.V6, r.Status)
+	}
+}
+
+// Логика замера IPv6 не зависит от семейства адреса, поэтому проверяем её на IPv4-mock.
+func TestBenchV6Path(t *testing.T) {
+	ip, port := startMockDNS(t, false)
+	o := Options{Queries: 3, TimeoutMs: 500, IPv6: true}
+	o.norm()
+	srv := Server{ID: ip, Name: "mock", IPs: []string{ip}, IPv6: []string{ip}, Port: port}
+	r := benchServer(context.Background(), srv, o)
+	if r.V6 == nil || r.V6.N != 3 || r.Status != "done" {
+		t.Fatalf("v6=%+v status=%s", r.V6, r.Status)
+	}
+	o.IPv6 = false
+	if r := benchServer(context.Background(), srv, o); r.V6 != nil {
+		t.Fatal("IPv6 выключен — замера быть не должно")
+	}
+	// свои адреса IPv6 не проверяют
+	srv.Custom = true
+	o.IPv6 = true
+	if r := benchServer(context.Background(), srv, o); r.V6 != nil {
+		t.Fatal("для своих адресов IPv6 не проверяется")
 	}
 }

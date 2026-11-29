@@ -14,6 +14,7 @@ type Options struct {
 	TimeoutMs int      `json:"timeoutMs"` // таймаут одного запроса
 	Workers   int      `json:"workers"`   // серверов проверяется параллельно
 	Encrypted bool     `json:"encrypted"` // проверять DoT/DoH
+	IPv6      bool     `json:"ipv6"`      // проверять IPv6-адреса (если у вас есть IPv6)
 	Custom    []string `json:"custom"`    // свои адреса: ip или ip:порт
 }
 
@@ -72,6 +73,7 @@ type Result struct {
 	DNSSEC   bool     `json:"dnssec"`
 	Blocked  []string `json:"blocked"`
 	BlockedN int      `json:"blockedOf"`
+	V6       *Stat    `json:"v6"` // из кэша, по IPv6
 	DoTRes   *Enc     `json:"dotRes"`
 	DoHRes   *Enc     `json:"dohRes"`
 	Score    float64  `json:"score"`
@@ -151,6 +153,23 @@ func benchServer(ctx context.Context, srv Server, o Options) Result {
 			}
 		}
 	}
+	if o.IPv6 && len(srv.IPv6) > 0 && !srv.Custom && ctx.Err() == nil {
+		addr6 := net.JoinHostPort(srv.IPv6[0], strconv.Itoa(srv.Port))
+		var xs []float64
+		fails := 0
+		for i := 0; i <= o.Queries && ctx.Err() == nil && fails < 2; i++ { // первый запрос — прогрев кэша
+			id, pkt := buildQuery("example.com", TypeA, false)
+			m, d, err := queryUDP(ctx, addr6, pkt, id, to)
+			if err != nil || m.RCode != 0 {
+				fails++
+				continue
+			}
+			if i > 0 {
+				xs = append(xs, ms(d))
+			}
+		}
+		r.V6 = stat(xs)
+	}
 	if o.Encrypted && ctx.Err() == nil {
 		if srv.DoT != "" && !srv.Custom {
 			e := testDoT(ctx, srv.IPs[0], srv.DoT, 853, 2*to)
@@ -162,4 +181,15 @@ func benchServer(ctx context.Context, srv Server, o Options) Result {
 		}
 	}
 	return r
+}
+
+// detectV6 проверяет, есть ли у вас рабочий IPv6: пробуем два крупных публичных резолвера.
+func detectV6(ctx context.Context, timeout time.Duration) bool {
+	for _, a := range []string{"[2606:4700:4700::1111]:53", "[2001:4860:4860::8888]:53"} {
+		id, pkt := buildQuery("example.com", TypeA, false)
+		if _, _, err := queryUDP(ctx, a, pkt, id, timeout); err == nil {
+			return true
+		}
+	}
+	return false
 }
