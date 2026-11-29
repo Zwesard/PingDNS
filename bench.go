@@ -101,7 +101,7 @@ func benchServer(ctx context.Context, srv Server, o Options) Result {
 	}
 
 	alive := false
-	for i := 0; i < 3 && ctx.Err() == nil; i++ { // как namebench: сначала проверка доступности
+	for i := 0; i < 3 && ctx.Err() == nil; i++ { // сначала проверка доступности
 		if m, _, ok := ask("example.com", false); ok && m.RCode == 0 {
 			alive = true
 			break
@@ -131,7 +131,7 @@ func benchServer(ctx context.Context, srv Server, o Options) Result {
 		if r.Sent > 0 {
 			r.Loss = float64(r.Sent-r.Recv) * 100 / float64(r.Sent)
 		}
-		// подмена NXDOMAIN (проверка из namebench): .invalid не может существовать
+		// подмена NXDOMAIN: домен .invalid существовать не может
 		for _, n := range []string{randLabel() + ".invalid", randLabel() + ".example.com"} {
 			if m, _, ok := ask(n, false); ok && m.RCode == 0 && m.ANCount > 0 {
 				r.Hijack = true

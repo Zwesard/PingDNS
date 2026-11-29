@@ -27,7 +27,7 @@ func mk(name, prov, cc, ips, v6, dot, doh, tags string) Server {
 	return s
 }
 
-// Список собран из публичных списков GRC DNS Benchmark / namebench и официальных страниц провайдеров.
+// Список собран из публичных списков DNS-серверов и официальных страниц провайдеров.
 func defaultServers() []Server {
 	return []Server{
 		mk("Cloudflare", "Cloudflare", "US", "1.1.1.1 1.0.0.1", "2606:4700:4700::1111 2606:4700:4700::1001", "one.one.one.one", "https://cloudflare-dns.com/dns-query", ""),

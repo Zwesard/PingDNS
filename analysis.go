@@ -9,7 +9,7 @@ import (
 func score(r *Result) float64 {
 	var sum float64
 	n := 0
-	for _, s := range []*Stat{r.Cached, r.Uncached, r.RU} { // как «Best» в GRC DNS Benchmark v2
+	for _, s := range []*Stat{r.Cached, r.Uncached, r.RU} { // итог — среднее трёх замеров
 		if s != nil && s.N > 0 {
 			sum += s.Med
 			n++
