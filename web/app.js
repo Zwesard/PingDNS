@@ -54,6 +54,7 @@ function visibleRows() {
   if (f) rs = rs.filter(f);
   const key = { cached: r => r.cached?.med, uncached: r => r.uncached?.med, ru: r => r.ru?.med, loss: r => r.status === "done" ? r.loss : null }[sortBy];
   if (key) rs.sort((a, b) => (key(a) ?? 1e9) - (key(b) ?? 1e9));
+  else if (sortBy === "clean") { const g = r => r.status !== "done" ? 2 : isClean(r) ? 0 : 1; rs.sort((a, b) => g(a) - g(b)); }
   else if (sortBy === "name") rs.sort((a, b) => a.name.localeCompare(b.name, "ru"));
   return rs;
 }
@@ -65,7 +66,7 @@ function renderRows() {
     const n = r.rank && sortBy === "best" ? r.rank : "";
     return `<tr class="row ${r.system ? "me" : ""}" data-id="${esc(r.id)}">
       <td class="n">${n}</td>
-      <td><div class="dns"><span class="dot ${dot}"></span><div><b>${esc(r.name)}</b>${r.system ? '<span class="badge me">ваш</span>' : ""}<small>${esc(r.id)}${r.port && r.port !== 53 ? "" : ""}</small></div></div></td>
+      <td><div class="dns"><span class="dot ${dot}"></span><div><b>${esc(r.name)}</b>${r.system ? '<span class="badge me">ваш</span>' : ""}<small>${esc(r.id)}</small></div></div></td>
       <td><span class="chip">${esc(r.provider)} <span class="cc ${r.country === "RU" ? "ru" : ""}">${esc(r.country)}</span></span></td>
       ${msCell(r.cached)}${msCell(r.uncached)}${msCell(r.ru)}
       <td class="r ms ${r.loss > 0 ? "b" : "none"}">${r.status === "done" ? r.loss.toFixed(0) + "%" : "—"}</td>

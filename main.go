@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-var Version = "2.0.0"
+var Version = "2.0.2"
 
 //go:embed web
 var webFS embed.FS
@@ -72,7 +72,11 @@ func buildList(custom []string) []Server {
 			continue
 		}
 		idx[ip] = len(list)
-		list = append(list, Server{ID: ip, Name: "Ваш текущий DNS", Provider: "Провайдер / роутер", Country: "—", IPs: []string{ip}, Port: 53, System: true})
+		name, prov := "Ваш текущий DNS", "Провайдер"
+		if p := net.ParseIP(ip); p.IsPrivate() || p.IsLoopback() {
+			name, prov = "Ваш роутер (локальный DNS)", "Локальная сеть"
+		}
+		list = append(list, Server{ID: ip, Name: name, Provider: prov, Country: "—", IPs: []string{ip}, Port: 53, System: true})
 	}
 	for _, c := range custom {
 		c = strings.TrimSpace(c)

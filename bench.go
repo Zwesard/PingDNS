@@ -82,7 +82,7 @@ type Result struct {
 }
 
 var (
-	globalZones = []string{"wikipedia.org", "microsoft.com", "amazon.com", "cloudflare.com", "github.com"}
+	globalZones = []string{"wikipedia.org", "microsoft.com", "amazon.com", "github.com", "apple.com"}
 	ruZones     = []string{"yandex.ru", "mail.ru", "ozon.ru", "avito.ru", "gosuslugi.ru"}
 	// сайты, которые в РФ чаще всего режутся на уровне DNS провайдеров
 	blockProbe = []string{"rutracker.org", "linkedin.com", "instagram.com", "facebook.com", "meduza.io", "torproject.org"}
