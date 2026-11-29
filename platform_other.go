@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"os"
 	"os/exec"
 	"runtime"
@@ -32,4 +33,8 @@ func systemDNS() []string {
 		}
 	}
 	return out
+}
+
+func realRunPS(script string, elevated bool) (string, error) {
+	return "", errors.New("применение DNS поддерживается только в Windows")
 }

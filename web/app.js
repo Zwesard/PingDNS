@@ -13,7 +13,7 @@ const ICONS = {
 const svg = n => `<svg class="i" viewBox="0 0 24 24">${ICONS[n] || ""}</svg>`;
 const hydrate = r => $$("i[data-i]", r).forEach(e => e.replaceWith(Object.assign(document.createElement("span"), { innerHTML: svg(e.dataset.i) }).firstChild));
 
-let S = null, view = "results", sortBy = "best", filter = "all", query = "", sel = null;
+let applyDoh = false, S = null, view = "results", sortBy = "best", filter = "all", query = "", sel = null;
 
 async function api(path, body) {
   const r = await fetch(path, { method: body !== undefined ? "POST" : "GET", headers: { "X-Token": T, "Content-Type": "application/json" }, body: body !== undefined ? JSON.stringify(body) : undefined });
@@ -87,6 +87,15 @@ function renderCards() {
     card("Выигрыш", S.gain > 5 ? "−" + S.gain.toFixed(0) + "% задержки" : S.gain < -5 ? "уже быстро" : "—", S.gain > 5 ? "лучший честный DNS vs ваш" : S.gain < -5 ? "ваш DNS быстрее лучшего честного" : "сравнение с вашим DNS");
 }
 
+function renderApplied() {
+  const b = $("#applied"), a = S.applied;
+  b.hidden = !a;
+  if (!a) return;
+  b.innerHTML = `<div><b>DNS изменён: ${esc(a.name)}</b> <span class="mono muted">${esc((a.ips || []).join(", "))}</span>${a.doh ? ' <span class="badge ok">DoH</span>' : ""}
+    <div class="muted">Адаптеров: ${(a.adapters || []).length} · прежние настройки сохранены и вернутся по кнопке</div></div>
+    <button class="btn danger" data-revert>Откатить DNS</button>`;
+}
+
 function renderReco() {
   if (!(S.recos || []).length) { $("#recos").innerHTML = `<div class="card empty">Запустите тест на вкладке «Результаты» — здесь появятся лучшие серверы и объяснение, почему их стоит использовать.</div>`; return; }
   $("#recos").innerHTML = S.recos.map((c, i) => `<div class="card reco"><div class="medal">${i + 1}</div><div style="flex:1;min-width:0">
@@ -115,7 +124,7 @@ function renderHead() {
 
 function render() {
   if (!S) return;
-  renderHead(); renderCards(); renderRows(); renderLog();
+  renderHead(); renderApplied(); renderCards(); renderRows(); renderLog();
   if (view === "reco") renderReco();
   if (sel) drawer(sel, true);
 }
@@ -138,7 +147,10 @@ function drawer(id, keep) {
     ${r.doh ? `<div class="kv"><span>DoH :443</span><span class="v">${esc(r.doh)}</span><span class="badge ${r.dohRes?.ok ? "ok" : "warn"}">${r.dohRes?.ok ? "работает" : r.dohRes ? "✗" : "—"}</span></div><div class="muted" style="margin:-2px 0 4px 4px">${enc(r.dohRes)}</div>` : ""}
     ${r.status === "done" ? `<h4>Замеры (мин / медиана / макс)</h4><div class="muted" style="line-height:1.9">${st("Из кэша", r.cached)}<br>${st("Новые домены", r.uncached)}<br>${st("Зоны .ru", r.ru)}<br>Потери: ${r.loss.toFixed(0)}% · DNSSEC: ${r.dnssec ? "да" : "нет"} · Подмена NXDOMAIN: ${r.hijack ? "ДА (" + esc(r.hijackIp) + ")" : "нет"}<br>Сайты из реестра блокировок: ${r.blockedOf ? (r.blocked.length ? "подменены " + esc(r.blocked.join(", ")) : "настоящие адреса") : "нет данных"}</div>` : ""}
     ${reco ? `<h4>Почему рекомендуем</h4><ul class="ok">${(reco.reasons || []).map(x => `<li>${esc(x)}</li>`).join("")}</ul>${(reco.warns || []).length ? `<ul class="wn">${reco.warns.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}` : ""}
-    <h4>Как включить</h4><div class="muted">Windows (PowerShell от администратора), обычный DNS:</div>
+    ${S.os === "windows" && r.status === "done" ? `<h4>Применить автоматически</h4><div class="muted">Сменит DNS на всех активных физических адаптерах. Windows запросит права администратора; прежние настройки сохраняются, вернуть их можно кнопкой «Откатить DNS».</div>
+    ${r.dohRes?.ok ? `<label class="check"><input id="applyDoh" type="checkbox" ${applyDoh ? "checked" : ""}> Включить ещё и DoH (Windows 11)</label>` : ""}
+    <button class="btn primary" style="margin-top:8px" data-apply="${esc(r.id)}"${S.status === "running" ? " disabled" : ""}>Применить этот DNS</button>` : ""}
+    <h4>Как включить вручную</h4><div class="muted">Windows (PowerShell от администратора), обычный DNS:</div>
     <pre>Set-DnsClientServerAddress -InterfaceAlias "Ethernet" -ServerAddresses (${ps})</pre><button class="btn" data-copy='Set-DnsClientServerAddress -InterfaceAlias "Ethernet" -ServerAddresses (${ps})'>${svg("copy")}Копировать</button>`;
   if (r.doh) { const c = `netsh dns add encryption server=${p} dohtemplate=${r.doh} autoupgrade=yes udpfallback=no`; h += `<div class="muted" style="margin-top:12px">Windows 11, шифрование DoH:</div><pre>${esc(c)}</pre><button class="btn" data-copy="${esc(c)}">${svg("copy")}Копировать</button>`; }
   if (r.dot) h += `<div class="muted" style="margin-top:12px">Android: Настройки → Сеть → Частный DNS → имя хоста <code>${esc(r.dot)}</code></div>`;
@@ -176,10 +188,27 @@ document.addEventListener("click", e => {
   if ((el = t.closest("[data-view]"))) return setView(el.dataset.view);
   if ((el = t.closest("[data-f]"))) { filter = el.dataset.f; $$("#chips button").forEach(b => b.classList.toggle("on", b === el)); return renderRows(); }
   if ((el = t.closest("[data-copy]"))) return copy(el.dataset.copy);
+  if ((el = t.closest("[data-apply]"))) return applyDns(el.dataset.apply);
+  if (t.closest("[data-revert]")) return revertDns();
   if ((el = t.closest("[data-open]"))) return drawer(el.dataset.open);
   if (t.closest("[data-close]") || t.classList.contains("scrim")) return closeDrawer();
   if ((el = t.closest("tr.row"))) return drawer(el.dataset.id);
 });
+document.addEventListener("change", e => { if (e.target.id === "applyDoh") applyDoh = e.target.checked; });
+async function applyDns(id) {
+  const r = S.results.find(x => x.id === id); if (!r) return;
+  if (!confirm(`Применить DNS «${r.name}» (${r.ips.join(", ")}) ко всем активным сетевым адаптерам?\n\nWindows запросит права администратора. Прежние настройки сохранятся — их можно вернуть кнопкой «Откатить DNS».`)) return;
+  toast("Подтвердите запрос Windows (UAC)…");
+  try { const a = await api("/api/apply", { id, doh: applyDoh }); toast("Готово: DNS изменён на " + a.name); closeDrawer(); }
+  catch (err) { toast("Не удалось: " + err.message); }
+  tick();
+}
+async function revertDns() {
+  if (!confirm("Вернуть прежние настройки DNS? Windows запросит права администратора.")) return;
+  toast("Подтвердите запрос Windows (UAC)…");
+  try { await api("/api/revert", {}); toast("DNS возвращён"); } catch (err) { toast("Не удалось: " + err.message); }
+  tick();
+}
 document.addEventListener("keydown", e => e.key === "Escape" && closeDrawer());
 $("#search").addEventListener("input", e => { query = e.target.value; renderRows(); });
 $("#sort").addEventListener("change", e => { sortBy = e.target.value; renderRows(); });

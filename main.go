@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,7 +21,7 @@ import (
 	"time"
 )
 
-var Version = "2.0.2"
+var Version = "2.1.0"
 
 //go:embed web
 var webFS embed.FS
@@ -42,6 +43,8 @@ type App struct {
 	opts    Options
 	cancel  context.CancelFunc
 	logs    []LogEntry
+	applied *Applied
+	busy    bool
 
 	lastSeen atomic.Int64
 	byeAt    atomic.Int64
@@ -192,12 +195,14 @@ type State struct {
 	Gain    float64    `json:"gain"` // % выигрыша лучшего честного сервера у вашего DNS
 	Log     []LogEntry `json:"log"`
 	Opts    Options    `json:"opts"`
+	Applied *Applied   `json:"applied"`
+	OS      string     `json:"os"`
 }
 
 func (a *App) state() State {
 	a.mu.Lock()
 	rs := append([]Result(nil), a.results...)
-	st := State{Version: Version, Status: a.status, Done: a.done, Total: a.total, Log: append([]LogEntry(nil), a.logs...), Opts: a.opts}
+	st := State{OS: runtime.GOOS, Applied: a.applied, Version: Version, Status: a.status, Done: a.done, Total: a.total, Log: append([]LogEntry(nil), a.logs...), Opts: a.opts}
 	if !a.started.IsZero() {
 		end := a.ended
 		if end.IsZero() {
@@ -287,6 +292,74 @@ func (a *App) routes(addr, token string) http.Handler {
 		}
 		a.mu.Unlock()
 	})
+	api("/api/apply", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" {
+			http.Error(w, "POST", 405)
+			return
+		}
+		var req struct {
+			ID  string `json:"id"`
+			DoH bool   `json:"doh"`
+		}
+		json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&req)
+		a.mu.Lock()
+		var srv *Server
+		for i := range a.results {
+			if a.results[i].ID == req.ID {
+				s := a.results[i].Server
+				srv = &s
+				if a.results[i].DoHRes == nil || !a.results[i].DoHRes.OK {
+					req.DoH = false // DoH включаем только если он реально прошёл в вашей сети
+				}
+			}
+		}
+		running, busy := a.status == "running", a.busy
+		if srv != nil && !running && !busy {
+			a.busy = true
+		}
+		a.mu.Unlock()
+		switch {
+		case srv == nil:
+			http.Error(w, "сервер не найден", 404)
+			return
+		case running:
+			http.Error(w, "дождитесь окончания теста", 409)
+			return
+		case busy:
+			http.Error(w, "операция уже выполняется", 409)
+			return
+		}
+		defer func() { a.mu.Lock(); a.busy = false; a.mu.Unlock() }()
+		ap, err := a.applyDNS(*srv, req.DoH)
+		if err != nil {
+			a.logf("warn", "Применение DNS %s: %v", srv.ID, err)
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		a.logf("info", "DNS изменён на %s (%s) для %d адаптеров", srv.Name, strings.Join(ap.IPs, ", "), len(ap.Adapters))
+		json.NewEncoder(w).Encode(ap)
+	})
+	api("/api/revert", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" {
+			http.Error(w, "POST", 405)
+			return
+		}
+		a.mu.Lock()
+		if a.busy {
+			a.mu.Unlock()
+			http.Error(w, "операция уже выполняется", 409)
+			return
+		}
+		a.busy = true
+		a.mu.Unlock()
+		defer func() { a.mu.Lock(); a.busy = false; a.mu.Unlock() }()
+		if err := a.revertDNS(); err != nil {
+			a.logf("warn", "Откат DNS: %v", err)
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		a.logf("info", "DNS возвращён к прежним настройкам")
+	})
 	api("/api/bye", func(w http.ResponseWriter, r *http.Request) { a.byeAt.Store(time.Now().UnixNano()) })
 	api("/api/quit", func(w http.ResponseWriter, r *http.Request) {
 		go func() { time.Sleep(200 * time.Millisecond); os.Exit(0) }()
@@ -355,7 +428,7 @@ func main() {
 	}
 	addr := ln.Addr().String()
 	token := randHex(16)
-	app := &App{status: "idle"}
+	app := &App{status: "idle", applied: loadApplied()}
 	app.reset(buildList(nil))
 	app.logf("info", "PingDNS %s запущен", Version)
 	go app.watchdog(*noBrowser)

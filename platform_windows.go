@@ -49,3 +49,17 @@ func systemDNS() []string {
 	}
 	return strings.Fields(string(out))
 }
+
+func realRunPS(script string, elevated bool) (string, error) {
+	enc := encodePS(script)
+	var c *exec.Cmd
+	if elevated {
+		w := "Start-Process -FilePath powershell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand','" + enc + "'"
+		c = exec.Command("powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", w)
+	} else {
+		c = exec.Command("powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc)
+	}
+	hide(c)
+	out, err := c.Output()
+	return string(out), err
+}
