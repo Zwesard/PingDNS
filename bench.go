@@ -61,26 +61,32 @@ type DomAns struct {
 // Result — итог проверки одного адреса.
 type Result struct {
 	Server
-	Status   string   `json:"status"` // pending | running | done | down
-	Cached   *Stat    `json:"cached"`
-	Uncached *Stat    `json:"uncached"`
-	RU       *Stat    `json:"ru"`
-	Sent     int      `json:"sent"`
-	Recv     int      `json:"recv"`
-	Loss     float64  `json:"loss"`
-	Hijack   bool     `json:"hijack"`
-	HijackIP string   `json:"hijackIp,omitempty"`
-	DNSSEC   bool     `json:"dnssec"`
-	Blocked  []string `json:"blocked"`
-	BlockedN int      `json:"blockedOf"`
-	V6       *Stat    `json:"v6"` // из кэша, по IPv6
-	DoTRes   *Enc     `json:"dotRes"`
-	DoHRes   *Enc     `json:"dohRes"`
-	Score    float64  `json:"score"`
-	Rank     int      `json:"rank"`
-	Err      string   `json:"err,omitempty"`
+	Status      string   `json:"status"` // pending | running | done | down
+	Cached      *Stat    `json:"cached"`
+	Uncached    *Stat    `json:"uncached"`
+	RU          *Stat    `json:"ru"`
+	Sent        int      `json:"sent"`
+	Recv        int      `json:"recv"`
+	Loss        float64  `json:"loss"`
+	Hijack      bool     `json:"hijack"`
+	HijackIP    string   `json:"hijackIp,omitempty"`
+	DNSSEC      bool     `json:"dnssec"`
+	Blocked     []string `json:"blocked"`
+	BlockedN    int      `json:"blockedOf"`
+	V6          *Stat    `json:"v6"` // из кэша, по IPv6
+	DoTRes      *Enc     `json:"dotRes"`
+	DoHRes      *Enc     `json:"dohRes"`
+	EncBlocked  []string `json:"encBlocked"` // подменённые сайты по DoH/DoT
+	EncBlockedN int      `json:"encBlockedOf"`
+	Dpi         string   `json:"dpi"`    // bypass | safe | filtered | blocked | none | ""
+	DpiWhy      string   `json:"dpiWhy"` // короткое объяснение
+	Clean       bool     `json:"clean"`  // честный хотя бы по одному каналу
+	Score       float64  `json:"score"`
+	Rank        int      `json:"rank"`
+	Err         string   `json:"err,omitempty"`
 
-	Dom map[string]DomAns `json:"-"`
+	Dom    map[string]DomAns `json:"-"`
+	EncDom map[string]DomAns `json:"-"`
 }
 
 var (
@@ -178,6 +184,14 @@ func benchServer(ctx context.Context, srv Server, o Options) Result {
 		if srv.DoH != "" && !srv.Custom {
 			e := testDoH(ctx, srv.IPs[0], srv.DoH, 2*to)
 			r.DoHRes = &e
+		}
+		r.EncDom = map[string]DomAns{}
+		for _, e := range []*Enc{r.DoTRes, r.DoHRes} { // DoH приоритетнее: он ближе к обычному HTTPS
+			if e != nil && e.OK {
+				for k, v := range e.Dom {
+					r.EncDom[k] = v
+				}
+			}
 		}
 	}
 	return r

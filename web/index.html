@@ -34,23 +34,24 @@
   <!-- Результаты -->
   <section id="v-results" class="view">
     <div id="applied" class="card applied" hidden></div>
+    <div id="dpi" class="card dpi" hidden></div>
     <div class="cards" id="cards"></div>
     <div class="card">
       <div class="toolbar">
         <button id="btnRun" class="btn primary"><i data-i="play"></i><span>Запустить тест</span></button>
         <input id="search" class="input" type="search" placeholder="Поиск: имя, IP, провайдер…">
         <div class="chips" id="chips">
-          <button data-f="all" class="on">Все</button><button data-f="clean">Честные</button><button data-f="ru">Россия</button><button data-f="enc">DoH/DoT</button><button data-f="filter">Фильтры</button>
+          <button data-f="all" class="on">Все</button><button data-f="clean">Честные</button><button data-f="ru">Россия</button><button data-f="dpi">Обходят DPI</button><button data-f="enc">DoH/DoT</button><button data-f="filter">Фильтры</button>
         </div>
         <select id="sort" class="input">
-          <option value="best">Сначала быстрые</option><option value="clean">Сначала честные</option><option value="cached">По кэшу</option><option value="uncached">Без кэша</option><option value="ru">По .ru</option><option value="loss">По потерям</option><option value="name">По названию</option>
+          <option value="best">Сначала быстрые</option><option value="dpi">Сначала обходящие DPI</option><option value="clean">Сначала честные</option><option value="cached">По кэшу</option><option value="uncached">Без кэша</option><option value="ru">По .ru</option><option value="loss">По потерям</option><option value="name">По названию</option>
         </select>
         <a id="btnCsv" class="btn ghost" href="#"><i data-i="download"></i>CSV</a>
       </div>
       <div class="progress" id="progress"><span></span></div>
       <div class="tablewrap">
         <table>
-          <thead><tr><th class="n">#</th><th>DNS</th><th>Провайдер</th><th class="r">Кэш, мс</th><th class="r">Без кэша</th><th class="r">.ru</th><th class="r">Потери</th><th>Проверки</th><th>Шифр.</th><th class="r">Итог, мс</th><th></th></tr></thead>
+          <thead><tr><th class="n">#</th><th>DNS</th><th>Провайдер</th><th class="r">Кэш, мс</th><th class="r">Без кэша</th><th class="r">.ru</th><th class="r">Потери</th><th>Проверки</th><th>DPI</th><th>Шифр.</th><th class="r">Итог, мс</th><th></th></tr></thead>
           <tbody id="rows"></tbody>
         </table>
       </div>
@@ -59,6 +60,7 @@
 
   <!-- Рекомендации -->
   <section id="v-reco" class="view" hidden>
+    <div id="dpiBox"></div>
     <div id="recos"></div>
     <div class="card pad">
       <h2>Почему это важно именно в России</h2>

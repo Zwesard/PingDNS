@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"sort"
+	"strings"
 )
 
 func score(r *Result) float64 {
@@ -30,63 +31,128 @@ func anyBogon(ips []string) bool {
 	return false
 }
 
-// judgeBlocks ищет подмену ответов для сайтов из blockProbe: сравнивает серверы между собой,
-// ловит «заглушки» (один IP для разных сайтов), приватные адреса и пустые ответы.
+// judgeBlocks ищет подмену ответов для сайтов из blockProbe — отдельно по UDP и по DoH/DoT.
+// Признаки подмены: приватный/пустой ответ там, где остальные отдают настоящие адреса, и «заглушка» —
+// один и тот же IP для разных сайтов.
 func judgeBlocks(rs []Result) {
+	udp := make([]map[string]DomAns, len(rs))
+	enc := make([]map[string]DomAns, len(rs))
+	for i := range rs {
+		udp[i], enc[i] = rs[i].Dom, rs[i].EncDom
+	}
+	// какие сайты вообще можно оценивать: по большинству ответов приходят настоящие адреса.
+	// Шифрованным ответам доверяем больше: DPI их не подменяет, а по UDP в «грязной» сети подменено может быть всё.
 	resolvable := map[string]bool{}
-	respN := map[string]int{}            // сколько серверов ответили по домену
-	ipCnt := map[string]map[string]int{} // домен → IP → у скольких серверов он встретился
-	for _, dom := range blockProbe {
-		resp, good := 0, 0
-		ipCnt[dom] = map[string]int{}
-		for i := range rs {
-			if a, ok := rs[i].Dom[dom]; ok && a.Got {
+	count := func(set []map[string]DomAns, dom string) (resp, good int) {
+		for _, m := range set {
+			if a, ok := m[dom]; ok && a.Got {
 				resp++
-				seen := map[string]bool{}
-				for _, ip := range a.IPs {
-					if !seen[ip] {
-						seen[ip] = true
-						ipCnt[dom][ip]++
-					}
-				}
 				if len(a.IPs) > 0 && !anyBogon(a.IPs) {
 					good++
 				}
 			}
 		}
-		respN[dom] = resp
-		resolvable[dom] = resp >= 3 && good*100/resp >= 60
+		return
 	}
+	for _, dom := range blockProbe {
+		if resp, good := count(enc, dom); resp >= 2 {
+			resolvable[dom] = good*100/resp >= 60
+		} else if resp, good := count(udp, dom); resp >= 3 {
+			resolvable[dom] = good*100/resp >= 60
+		}
+	}
+	su, se := newStubStats(udp), newStubStats(enc)
 	for i := range rs {
-		r := &rs[i]
-		r.Blocked, r.BlockedN = nil, 0
-		ipDoms := map[string]int{}
-		for _, dom := range blockProbe {
-			seen := map[string]bool{}
-			for _, ip := range r.Dom[dom].IPs {
-				if !seen[ip] {
-					seen[ip] = true
-					ipDoms[ip]++
+		rs[i].Blocked, rs[i].BlockedN = judgeOne(udp[i], resolvable, su)
+		rs[i].EncBlocked, rs[i].EncBlockedN = judgeOne(enc[i], resolvable, se)
+	}
+}
+
+type stubStats struct {
+	resp map[string]int            // сколько серверов ответили по домену
+	ip   map[string]map[string]int // домен → IP → у скольких серверов он встретился
+}
+
+func newStubStats(maps []map[string]DomAns) stubStats {
+	st := stubStats{resp: map[string]int{}, ip: map[string]map[string]int{}}
+	for _, dom := range blockProbe {
+		st.ip[dom] = map[string]int{}
+		for _, m := range maps {
+			if a, ok := m[dom]; ok && a.Got {
+				st.resp[dom]++
+				seen := map[string]bool{}
+				for _, ip := range a.IPs {
+					if !seen[ip] {
+						seen[ip] = true
+						st.ip[dom][ip]++
+					}
 				}
 			}
 		}
-		for _, dom := range blockProbe {
-			a, ok := r.Dom[dom]
-			if !ok || !a.Got || !resolvable[dom] {
-				continue
-			}
-			r.BlockedN++
-			bad := len(a.IPs) == 0 || anyBogon(a.IPs)
-			for _, ip := range a.IPs {
-				// «заглушка»: один и тот же IP для разных сайтов, и другие серверы его не отдают
-				if ipDoms[ip] >= 2 && ipCnt[dom][ip]*100/respN[dom] <= 40 {
-					bad = true
-				}
-			}
-			if bad {
-				r.Blocked = append(r.Blocked, dom)
+	}
+	return st
+}
+
+func judgeOne(m map[string]DomAns, resolvable map[string]bool, st stubStats) ([]string, int) {
+	blocked := []string{}
+	n := 0
+	ipDoms := map[string]int{}
+	for _, dom := range blockProbe {
+		seen := map[string]bool{}
+		for _, ip := range m[dom].IPs {
+			if !seen[ip] {
+				seen[ip] = true
+				ipDoms[ip]++
 			}
 		}
+	}
+	for _, dom := range blockProbe {
+		a, ok := m[dom]
+		if !ok || !a.Got || !resolvable[dom] {
+			continue
+		}
+		n++
+		bad := len(a.IPs) == 0 || anyBogon(a.IPs)
+		for _, ip := range a.IPs {
+			// «заглушка»: один IP у трёх и более разных сайтов — подмена при любом раскладе;
+			// у двух — если этот адрес не отдают другие серверы
+			if ipDoms[ip] >= 3 || (ipDoms[ip] >= 2 && st.ip[dom][ip]*100/st.resp[dom] <= 40) {
+				bad = true
+			}
+		}
+		if bad {
+			blocked = append(blocked, dom)
+		}
+	}
+	return blocked, n
+}
+
+func encOK(r *Result) bool {
+	return r.DoHRes != nil && r.DoHRes.OK || r.DoTRes != nil && r.DoTRes.OK
+}
+
+// dpiVerdict: кто сможет обойти DPI-оборудование провайдера. Подмена DNS на уровне DPI бьёт по открытому UDP/53;
+// шифрованный DNS (DoH/DoT) её обходит, если канал у вас проходит и отдаёт настоящие адреса.
+func dpiVerdict(r *Result) (string, string) {
+	if r.Status != "done" && r.Status != "down" {
+		return "", ""
+	}
+	if r.Server.DoH == "" && r.Server.DoT == "" {
+		return "none", "У сервера нет DoH/DoT — запросы идут открытым UDP и могут быть подменены DPI."
+	}
+	if r.DoTRes == nil && r.DoHRes == nil {
+		return "", "" // проверка шифрования выключена
+	}
+	udpBad := r.Status == "down" || r.Hijack || len(r.Blocked) > 0
+	switch {
+	case !encOK(r):
+		return "blocked", "DoH/DoT у сервера есть, но в вашей сети не проходит — канал, вероятно, режется оборудованием провайдера."
+	case len(r.EncBlocked) > 0:
+		return "filtered", "Шифрованный канал работает, но сам сервер подменяет часть сайтов (фильтрация на стороне сервера)."
+	case udpBad:
+		return "bypass", "Обычный запрос (UDP) у вас подменяется или не проходит, а DoH/DoT отдаёт настоящие адреса — DPI обойдён."
+	default:
+		return "safe", "DoH/DoT работает, подмены DNS у вас не замечено; если провайдер начнёт её делать, шифрование защитит."
 	}
 }
 
@@ -94,13 +160,15 @@ func judgeBlocks(rs []Result) {
 func finalize(rs []Result) []Result {
 	judgeBlocks(rs)
 	for i := range rs {
-		rs[i].Score = -1
-		if rs[i].Status == "done" {
-			rs[i].Score = score(&rs[i])
+		r := &rs[i]
+		r.Score = -1
+		if r.Status == "done" {
+			r.Score = score(r)
 		}
-		if rs[i].Blocked == nil {
-			rs[i].Blocked = []string{}
-		}
+		r.Dpi, r.DpiWhy = dpiVerdict(r)
+		udpClean := !r.Hijack && len(r.Blocked) == 0
+		encClean := encOK(r) && len(r.EncBlocked) == 0
+		r.Clean = r.Status == "done" && r.Score >= 0 && r.Loss <= 5 && (udpClean || encClean)
 	}
 	group := func(r *Result) int {
 		switch {
@@ -132,9 +200,7 @@ func finalize(rs []Result) []Result {
 	return rs
 }
 
-func clean(r *Result) bool {
-	return r.Status == "done" && r.Score >= 0 && !r.Hijack && len(r.Blocked) == 0 && r.Loss <= 5
-}
+func clean(r *Result) bool { return r.Clean }
 
 // Reco — рекомендованный сервер и объяснение, почему он хорош (для пользователя из РФ).
 type Reco struct {
@@ -186,10 +252,15 @@ func explain(r *Result, sys *Result, first bool) Reco {
 	} else {
 		warn("Потеряно %.0f%% запросов.", r.Loss)
 	}
-	if r.BlockedN > 0 {
+	if r.Hijack || len(r.Blocked) > 0 {
+		warn("Обычный UDP-запрос у вас подменяется (%s) — используйте этот сервер только через DoH/DoT.", dpiList(r))
+	} else if r.BlockedN > 0 {
 		add("Не подменяет ответы: несуществующие домены дают честный NXDOMAIN, а сайты из реестра блокировок (%d проверено) возвращают настоящие адреса, без заглушек провайдера.", r.BlockedN)
 	} else {
 		add("Не подменяет ответы: несуществующие домены дают честный NXDOMAIN.")
+	}
+	if r.Dpi == "bypass" {
+		add("Обходит DPI: DoH/DoT отдаёт настоящие адреса, хотя обычный запрос по UDP у вас подменяется или не проходит.")
 	}
 	if r.DNSSEC {
 		add("Проверяет DNSSEC — подделанные записи отсекаются.")
@@ -232,4 +303,11 @@ func med(s *Stat) float64 {
 		return 0
 	}
 	return s.Med
+}
+
+func dpiList(r *Result) string {
+	if r.Hijack {
+		return "несуществующие домены получают чужой адрес"
+	}
+	return strings.Join(r.Blocked, ", ")
 }

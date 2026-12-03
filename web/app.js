@@ -30,7 +30,10 @@ function msCell(st) {
   const c = st.med < 50 ? "" : st.med < 120 ? "m" : "b";
   return `<td class="r ms ${c}" title="мин ${fmt(st.min)} · макс ${fmt(st.max)} мс">${fmt(st.med)}<i style="width:${Math.max(4, Math.min(100, st.med / 2))}%"></i></td>`;
 }
-const isClean = r => r.status === "done" && !r.hijack && !(r.blocked || []).length;
+const isClean = r => !!r.clean;
+const DPI = { bypass: ["Обходит DPI", "strong"], safe: ["DoH/DoT ✓", "ok"], filtered: ["фильтрует", "warn"], blocked: ["канал режется", "danger"], none: ["только UDP", "muted"] };
+const dpiBadge = r => DPI[r.dpi] ? `<span class="badge ${DPI[r.dpi][1]}" title="${esc(r.dpiWhy)}">${DPI[r.dpi][0]}</span>` : "";
+const ipsText = r => (r.ips || []).join("\n");
 const hasTag = (r, t) => (r.tags || []).includes(t);
 
 function encBadge(label, host, res) {
@@ -51,10 +54,11 @@ function visibleRows() {
   let rs = (S?.results || []).slice();
   const q = query.trim().toLowerCase();
   if (q) rs = rs.filter(r => [r.name, r.id, r.provider, ...(r.ips || [])].join(" ").toLowerCase().includes(q));
-  const f = { clean: isClean, ru: r => hasTag(r, "ru"), enc: r => r.dot || r.doh, filter: r => ["ads", "malware", "family"].some(t => hasTag(r, t)) }[filter];
+  const f = { dpi: r => r.dpi === "bypass" || r.dpi === "safe", clean: isClean, ru: r => hasTag(r, "ru"), enc: r => r.dot || r.doh, filter: r => ["ads", "malware", "family"].some(t => hasTag(r, t)) }[filter];
   if (f) rs = rs.filter(f);
   const key = { cached: r => r.cached?.med, uncached: r => r.uncached?.med, ru: r => r.ru?.med, loss: r => r.status === "done" ? r.loss : null }[sortBy];
   if (key) rs.sort((a, b) => (key(a) ?? 1e9) - (key(b) ?? 1e9));
+  else if (sortBy === "dpi") { const g = r => r.dpi === "bypass" ? 0 : r.dpi === "safe" ? 1 : 2; rs.sort((a, b) => g(a) - g(b)); }
   else if (sortBy === "clean") { const g = r => r.status !== "done" ? 2 : isClean(r) ? 0 : 1; rs.sort((a, b) => g(a) - g(b)); }
   else if (sortBy === "name") rs.sort((a, b) => a.name.localeCompare(b.name, "ru"));
   return rs;
@@ -67,15 +71,16 @@ function renderRows() {
     const n = r.rank && sortBy === "best" ? r.rank : "";
     return `<tr class="row ${r.system ? "me" : ""}" data-id="${esc(r.id)}">
       <td class="n">${n}</td>
-      <td><div class="dns"><span class="dot ${dot}"></span><div><b>${esc(r.name)}</b>${r.system ? '<span class="badge me">ваш</span>' : ""}<small>${esc(r.id)}</small></div></div></td>
+      <td><div class="dns"><span class="dot ${dot}"></span><div><b>${esc(r.name)}</b>${r.system ? '<span class="badge me">ваш</span>' : ""}<small class="ipt">${esc(r.id)}<button class="cp" data-copyips="${esc(r.id)}" title="Копировать адреса: ${esc((r.ips || []).join(", "))}">${svg("copy")}</button></small></div></div></td>
       <td><span class="chip">${esc(r.provider)} <span class="cc ${r.country === "RU" ? "ru" : ""}">${esc(r.country)}</span></span></td>
       ${msCell(r.cached)}${msCell(r.uncached)}${msCell(r.ru)}
       <td class="r ms ${r.loss > 0 ? "b" : "none"}">${r.status === "done" ? r.loss.toFixed(0) + "%" : "—"}</td>
       <td>${checks(r)}</td>
+      <td>${dpiBadge(r)}</td>
       <td>${encBadge("DoT", r.dot, r.dotRes)}${encBadge("DoH", r.doh, r.dohRes)}</td>
       <td class="r score">${r.status === "done" && r.score >= 0 ? fmt(r.score) : "—"}</td>
       <td class="r" style="color:var(--mfg)">${svg("chev")}</td></tr>`;
-  }).join("") : '<tr><td colspan="11" class="empty">Ничего не найдено</td></tr>';
+  }).join("") : '<tr><td colspan="12" class="empty">Ничего не найдено</td></tr>';
 }
 
 function renderCards() {
@@ -97,13 +102,51 @@ function renderApplied() {
     <button class="btn danger" data-revert>Откатить DNS</button>`;
 }
 
+function dpiGroups() {
+  const rs = S.results || [], by = k => rs.filter(r => r.dpi === k);
+  return { bypass: by("bypass"), safe: by("safe"), blocked: by("blocked"), tested: rs.some(r => r.dotRes || r.dohRes) };
+}
+const nameChips = list => `<div class="names">${list.slice(0, 8).map(r => `<span class="pillbtn"><b>${esc(r.name)}</b> <span class="mono muted">${esc(r.id)}</span><button class="cp" data-copyips="${esc(r.id)}" title="Копировать адреса">${svg("copy")}</button></span>`).join("")}${list.length > 8 ? `<span class="muted">и ещё ${list.length - 8}</span>` : ""}</div>`;
+function renderDpi() {
+  const b = $("#dpi"), g = dpiGroups();
+  b.hidden = true;
+  if (!S.results || (S.status !== "done" && S.status !== "stopped") || !g.tested) return;
+  b.hidden = false;
+  const link = '<a href="#" data-view="reco">Как это сделать →</a>';
+  if (g.bypass.length) {
+    b.className = "card dpi";
+    b.innerHTML = `<h3>Обходят DPI в вашей сети: ${g.bypass.length}</h3><div class="muted">Обычный запрос (UDP) у вас подменяется или не проходит, а через DoH/DoT эти серверы отдают настоящие адреса.</div>${nameChips(g.bypass)}<div>${link}</div>`;
+  } else if (g.safe.length) {
+    b.className = "card dpi";
+    b.innerHTML = `<h3>Подмены DNS не замечено, DoH/DoT работает: ${g.safe.length}</h3><div class="muted">Шифрованный канал проходит. Если провайдер начнёт подменять ответы, эти серверы смогут обойти DPI.</div>${nameChips(g.safe)}<div>${link}</div>`;
+  } else {
+    b.className = "card dpi warn";
+    b.innerHTML = `<h3>DoH/DoT в вашей сети не проходит</h3><div class="muted">Шифрованный DNS не прошёл ни у одного сервера — вероятно, его режет оборудование провайдера. ${link}</div>`;
+  }
+}
+function renderDpiBox() {
+  const g = dpiGroups(), box = $("#dpiBox");
+  if (!S.results || !g.tested) { box.innerHTML = '<div class="card pad dpi"><h3>Кто обходит DPI</h3><div class="muted">Запустите тест с включённой проверкой DoT/DoH (Настройки) — здесь появится список серверов, которые обходят DPI-оборудование у вас, и инструкция.</div></div>'; return; }
+  const list = g.bypass.length ? `<h3>Обходят DPI в вашей сети</h3>${nameChips(g.bypass)}` : g.safe.length ? `<h3>Шифрованный DNS работает (подмены не замечено)</h3>${nameChips(g.safe)}` : '<h3>DoH/DoT у вас не проходит</h3><div class="muted">Ни один сервер не ответил по шифрованному каналу.</div>';
+  box.innerHTML = `<div class="card pad dpi ${g.bypass.length || g.safe.length ? "" : "warn"}">${list}
+    <h2 style="margin-top:14px">Как обойти DPI на уровне DNS</h2>
+    <ol class="steps">
+      <li><b>Включите шифрованный DNS</b> для сервера с отметкой «Обходит DPI»: на роутере Netcraze/Keenetic, в Windows 11, на Android или в браузере. Нажмите «Как подключить» — там готовые поля и команды.</li>
+      <li><b>Предпочитайте DoH (порт 443):</b> он выглядит как обычный HTTPS, а DoT (порт 853) — выделенный порт, и его, как правило, проще отсечь. Если DoT не проходит, попробуйте DoH.</li>
+      <li><b>Если шифрованный DNS режется</b> — смотрите колонку «DPI»: «канал режется» значит, что именно у вас этот канал закрыт. Выберите другой сервер с отметкой или используйте VPN.</li>
+      <li><b>DNS — только часть блокировок.</b> Сайты, закрытые по IP или по имени в TLS-рукопожатии (SNI), смена DNS не откроет. Для них нужны отдельные средства обхода DPI (например, zapret, GoodbyeDPI, ByeDPI) или VPN; PingDNS их не заменяет и не устанавливает.</li>
+      <li><b>Проверьте результат:</b> после настройки откройте dnsleaktest.com и нажмите «Повторить тест» здесь.</li>
+    </ol></div>`;
+}
+
 function renderReco() {
+  renderDpiBox();
   if (!(S.recos || []).length) { $("#recos").innerHTML = `<div class="card empty">Запустите тест на вкладке «Результаты» — здесь появятся лучшие серверы и объяснение, почему их стоит использовать.</div>`; return; }
   $("#recos").innerHTML = S.recos.map((c, i) => `<div class="card reco"><div class="medal">${i + 1}</div><div style="flex:1;min-width:0">
     <h3>${esc(c.name)} <span class="badge">${fmt(c.score)} мс</span></h3><div class="sub mono">${esc(c.id)}</div>
     <ul class="ok">${(c.reasons || []).map(x => `<li>${esc(x)}</li>`).join("")}</ul>
     ${(c.warns || []).length ? `<ul class="wn">${c.warns.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
-    <button class="btn" data-open="${esc(c.id)}">Как подключить</button></div></div>`).join("");
+    <button class="btn" data-open="${esc(c.id)}">Как подключить</button> <button class="btn ghost" data-copyips="${esc(c.id)}">${svg("copy")}Копировать адреса</button></div></div>`).join("");
 }
 
 function renderLog() {
@@ -125,9 +168,49 @@ function renderHead() {
 
 function render() {
   if (!S) return;
-  renderHead(); renderApplied(); renderCards(); renderRows(); renderLog();
+  renderHead(); renderApplied(); renderDpi(); renderCards(); renderRows(); renderLog();
   if (view === "reco") renderReco();
   if (sel) drawer(sel, true);
+}
+
+/* ---- Netcraze / Keenetic ---- */
+const NC_DOC = "https://support.netcraze.ru/4g/nc-1213/ru/31543-dot-and-doh-proxy-servers-for-dns-requests-encryption.html";
+function fld(k, v, note) {
+  const real = v && !String(v).startsWith("—");
+  return `<div class="kv"><span>${k}</span><span class="v">${esc(v)}</span>${real ? `<button class="cp" data-copy="${esc(v)}" title="Копировать">${svg("copy")}</button>` : ""}</div>${note ? `<div class="muted note">${note}</div>` : ""}`;
+}
+function netcraze(r) {
+  const [p, s] = r.ips;
+  const spkiOf = res => res?.spki ? res.spki : "— оставьте пустым";
+  let h = `<h4>Netcraze / Keenetic (в том числе Giga)</h4>
+    <div class="muted">Сетевые правила → Интернет-фильтр → вкладка «Настройка DNS» → «Профили DNS» → «Добавить сервер». Для DoT и DoH в «Общих настройках» должны быть установлены компоненты «Прокси-сервер DNS-over-TLS» и «Прокси-сервер DNS-over-HTTPS». <a href="${NC_DOC}" target="_blank" rel="noopener">Справка Netcraze</a></div>`;
+  const spkiNote = res => res?.spki
+    ? "Необязательно. SHA-256 от открытого ключа сертификата, Base64 — вычислено по сертификату, который сервер отдал вам при тесте. Пустое поле = проверка по встроенным корневым сертификатам. Ключ меняется при перевыпуске сертификата, тогда запись с SPKI перестанет работать, поэтому надёжнее оставить поле пустым."
+    : "Необязательно. Пустое поле = проверка по встроенным корневым сертификатам. Значение появится здесь после теста, если канал прошёл.";
+  const domNote = "Необязательно. Для обычной работы оставьте пустым: сервер будет использоваться для всех доменов (заполняют, чтобы запросы к конкретному домену шли через этот сервер).";
+  if (r.dot) {
+    h += `<div class="sub">DNS-over-TLS (порт 853)</div>
+      ${fld("Тип сервера", "DNS-over-TLS")}
+      ${fld("Адрес сервера DNS", p + ":853", s ? `Добавьте отдельным сервером и запасной адрес: <span class="mono">${esc(s)}:853</span> — с тем же доменным именем TLS.` : "")}
+      ${s ? fld("Адрес сервера DNS (второй)", s + ":853") : ""}
+      ${fld("Доменное имя TLS", r.dot, "Имя из сертификата сервера; без него проверка не пройдёт.")}
+      ${fld("Сигнатура SPKI", spkiOf(r.dotRes), spkiNote(r.dotRes))}
+      ${fld("Домен", "— оставьте пустым", domNote)}`;
+  } else h += `<div class="muted" style="margin-top:8px">DoT: у этого сервера не опубликовано имя TLS — подключить по DNS-over-TLS не получится.</div>`;
+  if (r.doh) {
+    h += `<div class="sub">DNS-over-HTTPS (порт 443)</div>
+      ${fld("Тип сервера", "DNS-over-HTTPS")}
+      ${fld("Адрес сервера DNS (URL)", r.doh, "Формат ответов — DNS message (RFC 8484), как у адресов вида …/dns-query.")}
+      ${fld("Сигнатура SPKI", spkiOf(r.dohRes), spkiNote(r.dohRes))}
+      ${fld("Домен", "— оставьте пустым", domNote)}`;
+  } else h += `<div class="muted" style="margin-top:8px">DoH: у этого сервера нет DNS-over-HTTPS.</div>`;
+  h += `<div class="sub">Обычный DNS (без шифрования, UDP 53)</div>${fld("Адреса", r.ips.join(", "), "Подходит, если шифрованные каналы не проходят; такие запросы может подменять DPI.")}`;
+  if (r.dot || r.doh) {
+    const cli = ["dns-proxy", ...(r.dot ? r.ips.map(ip => `  tls upstream ${ip} 853 sni ${r.dot}`) : []), ...(r.doh ? [`  https upstream ${r.doh} dnsm`] : []), "exit", "system configuration save"].join("\n");
+    h += `<div class="sub">То же из командной строки роутера (CLI)</div><pre>${esc(cli)}</pre><button class="btn" data-copy="${esc(cli)}">${svg("copy")}Копировать команды</button>`;
+  }
+  h += `<div class="muted" style="margin-top:10px">Советы Netcraze: добавьте несколько DoT/DoH-серверов от разных служб (всего до 8) — роутер использует тот, что отвечает быстрее. Не прописывайте чужие DNS в настройках DHCP домашней сети — иначе устройства будут обращаться к ним напрямую, мимо шифрования роутера.</div>`;
+  return h;
 }
 
 /* ---- панель «Подключение» ---- */
@@ -141,11 +224,13 @@ function drawer(id, keep) {
   const st = (n, x) => x ? `${n}: ${fmt(x.min)} / <b>${fmt(x.med)}</b> / ${fmt(x.max)} мс` : "";
   let h = `<button class="btn ghost x" data-close>${svg("x")}</button>
     <h2>${esc(r.name)}</h2><div class="muted">${esc(r.provider)} · ${esc(r.country)}${r.system ? " · ваш текущий DNS" : ""}</div>
-    <h4>Адреса</h4>${kv("Основной IPv4", p)}${kv("Запасной IPv4", s)}${(r.ipv6 || []).map((a, i) => kv("IPv6 " + (i + 1), a)).join("")}
+    ${r.dpi ? `<div style="margin:10px 0 2px">${dpiBadge(r)} <span class="muted">${esc(r.dpiWhy)}</span></div>` : ""}
+    <h4>Адреса</h4><button class="btn" data-copyips="${esc(r.id)}" style="margin-bottom:6px">${svg("copy")}Копировать все адреса</button>${kv("Основной IPv4", p)}${kv("Запасной IPv4", s)}${(r.ipv6 || []).map((a, i) => kv("IPv6 " + (i + 1), a)).join("")}
     <h4>Способы подключения</h4>
     <div class="kv"><span>UDP/TCP 53</span><span class="v">${esc(r.id)}:${r.port || 53}</span><span class="badge ${r.status === "done" ? "ok" : "danger"}">${r.status === "done" ? "работает" : r.status === "down" ? "нет ответа" : "—"}</span></div>
     ${r.dot ? `<div class="kv"><span>DoT :853</span><span class="v">${esc(r.dot)}</span><span class="badge ${r.dotRes?.ok ? "ok" : "warn"}">${r.dotRes?.ok ? "работает" : r.dotRes ? "✗" : "—"}</span></div><div class="muted" style="margin:-2px 0 4px 4px">${enc(r.dotRes)}</div>` : ""}
     ${r.doh ? `<div class="kv"><span>DoH :443</span><span class="v">${esc(r.doh)}</span><span class="badge ${r.dohRes?.ok ? "ok" : "warn"}">${r.dohRes?.ok ? "работает" : r.dohRes ? "✗" : "—"}</span></div><div class="muted" style="margin:-2px 0 4px 4px">${enc(r.dohRes)}</div>` : ""}
+    ${netcraze(r)}
     ${r.status === "done" ? `<h4>Замеры (мин / медиана / макс)</h4><div class="muted" style="line-height:1.9">${st("Из кэша", r.cached)}<br>${st("Новые домены", r.uncached)}<br>${st("Зоны .ru", r.ru)}<br>${r.v6 ? st("IPv6, из кэша", r.v6) + "<br>" : ""}Потери: ${r.loss.toFixed(0)}% · DNSSEC: ${r.dnssec ? "да" : "нет"} · Подмена NXDOMAIN: ${r.hijack ? "ДА (" + esc(r.hijackIp) + ")" : "нет"}<br>Сайты из реестра блокировок: ${r.blockedOf ? (r.blocked.length ? "подменены " + esc(r.blocked.join(", ")) : "настоящие адреса") : "нет данных"}</div>` : ""}
     ${reco ? `<h4>Почему рекомендуем</h4><ul class="ok">${(reco.reasons || []).map(x => `<li>${esc(x)}</li>`).join("")}</ul>${(reco.warns || []).length ? `<ul class="wn">${reco.warns.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}` : ""}
     ${S.os === "windows" && r.status === "done" ? `<h4>Применить автоматически</h4><div class="muted">Сменит DNS на всех активных физических адаптерах. Windows запросит права администратора; прежние настройки сохраняются, вернуть их можно кнопкой «Откатить DNS».</div>
@@ -188,12 +273,13 @@ document.addEventListener("click", e => {
   let el;
   if ((el = t.closest("[data-view]"))) return setView(el.dataset.view);
   if ((el = t.closest("[data-f]"))) { filter = el.dataset.f; $$("#chips button").forEach(b => b.classList.toggle("on", b === el)); return renderRows(); }
+  if ((el = t.closest("[data-copyips]"))) { const r = S.results.find(x => x.id === el.dataset.copyips); return r && copy(ipsText(r)); }
   if ((el = t.closest("[data-copy]"))) return copy(el.dataset.copy);
   if ((el = t.closest("[data-apply]"))) return applyDns(el.dataset.apply);
   if (t.closest("[data-revert]")) return revertDns();
   if ((el = t.closest("[data-open]"))) return drawer(el.dataset.open);
   if (t.closest("[data-close]") || t.classList.contains("scrim")) return closeDrawer();
-  if ((el = t.closest("tr.row"))) return drawer(el.dataset.id);
+  if ((el = t.closest("tr.row"))) { if (String(getSelection()).trim()) return; return drawer(el.dataset.id); }
 });
 document.addEventListener("change", e => { if (e.target.id === "applyDoh") applyDoh = e.target.checked; });
 async function applyDns(id) {

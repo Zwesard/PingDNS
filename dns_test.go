@@ -2,8 +2,23 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/binary"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"math/big"
 	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -29,42 +44,9 @@ func startMock(t *testing.T, network, listen string, hijack bool) (string, int) 
 			if err != nil {
 				return
 			}
-			q := append([]byte(nil), buf[:n]...)
-			name, _, end := parseQuestion(q)
-			if name == "" {
+			resp := mockReply(append([]byte(nil), buf[:n]...), hijack)
+			if resp == nil {
 				continue
-			}
-			sum := 0
-			for _, c := range name {
-				sum += int(c)
-			}
-			ip := net.IPv4(93, 184, byte(len(name)), byte(sum%250))
-			rcode := 0
-			switch {
-			case name == "rutracker.org" || name == "linkedin.com":
-				ip = net.IPv4(10, 10, 10, 10)
-			case strings.HasSuffix(name, ".invalid") || strings.HasPrefix(name, "pd"):
-				if !hijack {
-					rcode = 3
-				}
-			}
-			flags := uint16(0x8180) | uint16(rcode)
-			if name == "cloudflare.com" {
-				flags |= 0x0020
-			}
-			an := uint16(1)
-			if rcode == 3 {
-				an = 0
-			}
-			resp := make([]byte, 12, 64)
-			copy(resp, q[:2])
-			binary.BigEndian.PutUint16(resp[2:], flags)
-			binary.BigEndian.PutUint16(resp[4:], 1)
-			binary.BigEndian.PutUint16(resp[6:], an)
-			resp = append(resp, q[12:end]...)
-			if an == 1 {
-				resp = append(resp, 0xC0, 0x0C, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4)
-				resp = append(resp, ip.To4()...)
 			}
 			pc.WriteTo(resp, addr)
 		}
@@ -212,5 +194,196 @@ func TestBenchV6Path(t *testing.T) {
 	o.IPv6 = true
 	if r := benchServer(context.Background(), srv, o); r.V6 != nil {
 		t.Fatal("для своих адресов IPv6 не проверяется")
+	}
+}
+
+// mockReply строит ответ тестового DNS на запрос q (общий для UDP и TLS).
+func mockReply(q []byte, hijack bool) []byte { return mockReplyOpts(q, hijack, true) }
+
+func mockReplyOpts(q []byte, hijack, spoof bool) []byte {
+	name, _, end := parseQuestion(q)
+	if name == "" {
+		return nil
+	}
+	sum := 0
+	for _, c := range name {
+		sum += int(c)
+	}
+	ip := net.IPv4(93, 184, byte(len(name)), byte(sum%250))
+	rcode := 0
+	switch {
+	case spoof && (name == "rutracker.org" || name == "linkedin.com"):
+		ip = net.IPv4(10, 10, 10, 10)
+	case strings.HasSuffix(name, ".invalid") || strings.HasPrefix(name, "pd"):
+		if !hijack {
+			rcode = 3
+		}
+	}
+	flags := uint16(0x8180) | uint16(rcode)
+	if name == "cloudflare.com" {
+		flags |= 0x0020
+	}
+	an := uint16(1)
+	if rcode == 3 {
+		an = 0
+	}
+	resp := make([]byte, 12, 64)
+	copy(resp, q[:2])
+	binary.BigEndian.PutUint16(resp[2:], flags)
+	binary.BigEndian.PutUint16(resp[4:], 1)
+	binary.BigEndian.PutUint16(resp[6:], an)
+	resp = append(resp, q[12:end]...)
+	if an == 1 {
+		resp = append(resp, 0xC0, 0x0C, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4)
+		resp = append(resp, ip.To4()...)
+	}
+	return resp
+}
+
+// selfSigned выпускает самоподписанный сертификат для dns.test и возвращает его и пул доверия.
+func selfSigned(t *testing.T) (tls.Certificate, *x509.Certificate, *x509.CertPool) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "dns.test"}, DNSNames: []string{"dns.test"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true, IsCA: true}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, _ := x509.ParseCertificate(der)
+	pool := x509.NewCertPool()
+	pool.AddCert(cert)
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, cert, pool
+}
+
+// startDoT поднимает тестовый DNS-over-TLS (порт случайный).
+func startDoT(t *testing.T, c tls.Certificate) int {
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{c}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				for {
+					var l [2]byte
+					if _, err := io.ReadFull(conn, l[:]); err != nil {
+						return
+					}
+					q := make([]byte, binary.BigEndian.Uint16(l[:]))
+					if _, err := io.ReadFull(conn, q); err != nil {
+						return
+					}
+					r := mockReplyOpts(q, false, false)
+					conn.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(r))), r...))
+				}
+			}()
+		}
+	}()
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
+func TestDoTSPKIAndProbe(t *testing.T) {
+	c, cert, pool := selfSigned(t)
+	tlsRoots = pool
+	t.Cleanup(func() { tlsRoots = nil })
+	port := startDoT(t, c)
+	e := testDoT(context.Background(), "127.0.0.1", "dns.test", port, 2*time.Second)
+	if !e.OK {
+		t.Fatalf("DoT не прошёл: %s", e.Err)
+	}
+	sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+	if want := base64.StdEncoding.EncodeToString(sum[:]); e.SPKI != want || len(e.SPKI) != 44 {
+		t.Fatalf("SPKI %q, ожидали %q", e.SPKI, want)
+	}
+	if len(e.Dom) != len(blockProbe) {
+		t.Fatalf("ответов по проверочным сайтам: %d", len(e.Dom))
+	}
+	for d, a := range e.Dom {
+		if len(a.IPs) == 0 || anyBogon(a.IPs) {
+			t.Fatalf("%s: %+v", d, a)
+		}
+	}
+	// неверное имя в сертификате — соединение должно отклоняться
+	if bad := testDoT(context.Background(), "127.0.0.1", "other.test", port, time.Second); bad.OK {
+		t.Fatal("имя TLS не проверяется")
+	}
+}
+
+// Формат SPKI совпадает с командой из справки роутеров: openssl ... | sha256 | base64.
+func TestSPKIMatchesOpenSSL(t *testing.T) {
+	if _, err := exec.LookPath("openssl"); err != nil {
+		t.Skip("нет openssl")
+	}
+	_, cert, _ := selfSigned(t)
+	f := filepath.Join(t.TempDir(), "c.pem")
+	os.WriteFile(f, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}), 0o600)
+	out, err := exec.Command("sh", "-c", "openssl x509 -in "+f+" -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | openssl enc -base64").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(out)); got != spkiPin(cert) {
+		t.Fatalf("openssl %q, у нас %q", got, spkiPin(cert))
+	}
+}
+
+func TestDpiVerdict(t *testing.T) {
+	ok, bad := &Enc{OK: true}, &Enc{OK: false}
+	cases := []struct {
+		name string
+		r    Result
+		want string
+	}{
+		{"нет шифрования", Result{Status: "done"}, "none"},
+		{"не проверяли", Result{Status: "done", Server: Server{DoH: "https://x/dns-query"}}, ""},
+		{"канал режется", Result{Status: "done", Server: Server{DoH: "u"}, DoHRes: bad}, "blocked"},
+		{"обходит: UDP подменён", Result{Status: "done", Hijack: true, Server: Server{DoH: "u"}, DoHRes: ok}, "bypass"},
+		{"обходит: UDP заблокирован", Result{Status: "down", Server: Server{DoT: "h"}, DoTRes: ok}, "bypass"},
+		{"обходит: заглушки по UDP", Result{Status: "done", Blocked: []string{"a"}, Server: Server{DoH: "u"}, DoHRes: ok}, "bypass"},
+		{"защищён", Result{Status: "done", Server: Server{DoH: "u"}, DoHRes: ok}, "safe"},
+		{"фильтрует сам", Result{Status: "done", EncBlocked: []string{"a"}, Server: Server{DoH: "u"}, DoHRes: ok}, "filtered"},
+		{"ещё не проверен", Result{Status: "pending", Server: Server{DoH: "u"}, DoHRes: ok}, ""},
+	}
+	for _, c := range cases {
+		if got, why := dpiVerdict(&c.r); got != c.want || (got != "" && why == "") {
+			t.Errorf("%s: %q (%q), ожидали %q", c.name, got, why, c.want)
+		}
+	}
+}
+
+// В сети, где DPI подменяет весь UDP, рекомендации не должны пропадать: честный шифрованный канал — тоже «честно».
+func TestSpoofedNetworkStillRecommends(t *testing.T) {
+	var rs []Result
+	for i := 0; i < 5; i++ {
+		r := Result{Server: Server{ID: fmt.Sprint("9.9.9.", i), Provider: fmt.Sprint("p", i), DoH: "https://x/dns-query"}, Status: "done",
+			Cached: &Stat{Med: float64(10 + i), N: 3}, Uncached: &Stat{Med: 30, N: 3}, RU: &Stat{Med: 40, N: 3},
+			DoHRes: &Enc{OK: true, WarmMs: 20}, Dom: map[string]DomAns{}, EncDom: map[string]DomAns{}}
+		for j, d := range blockProbe {
+			r.Dom[d] = DomAns{Got: true, IPs: []string{"195.208.4.1"}}                           // одна «заглушка» на все сайты
+			r.EncDom[d] = DomAns{Got: true, IPs: []string{fmt.Sprintf("151.101.%d.%d", j, i+1)}} // настоящие адреса
+		}
+		rs = append(rs, r)
+	}
+	rs = finalize(rs)
+	for _, r := range rs {
+		if len(r.Blocked) != len(blockProbe) || len(r.EncBlocked) != 0 {
+			t.Fatalf("%s: UDP-подмен %d, по DoH %d", r.ID, len(r.Blocked), len(r.EncBlocked))
+		}
+		if r.Dpi != "bypass" || !r.Clean {
+			t.Fatalf("%s: dpi=%q clean=%v", r.ID, r.Dpi, r.Clean)
+		}
+	}
+	rec := recommend(rs, nil)
+	if len(rec) != 3 || rec[0].ID != "9.9.9.0" {
+		t.Fatalf("рекомендации: %+v", rec)
 	}
 }

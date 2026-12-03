@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-var Version = "2.2.2"
+var Version = "2.2.3"
 
 //go:embed web
 var webFS embed.FS
@@ -381,7 +381,7 @@ func (a *App) routes(addr, token string) http.Handler {
 		w.Header().Set("Content-Disposition", `attachment; filename="pingdns-results.csv"`)
 		w.Write([]byte("\xEF\xBB\xBF"))
 		cw := csv.NewWriter(w)
-		cw.Write([]string{"Rank", "Name", "Provider", "Country", "IP", "Cached ms", "Uncached ms", "RU ms", "Loss %", "Score ms", "DNSSEC", "NXDOMAIN hijack", "Blocked probes", "DoT warm ms", "DoH warm ms", "IPv6 ms"})
+		cw.Write([]string{"Rank", "Name", "Provider", "Country", "IP", "Cached ms", "Uncached ms", "RU ms", "Loss %", "Score ms", "DNSSEC", "NXDOMAIN hijack", "Blocked probes", "DoT warm ms", "DoH warm ms", "IPv6 ms", "DPI"})
 		f := func(x float64) string { return strconv.FormatFloat(x, 'f', 1, 64) }
 		for _, r := range st.Results {
 			if r.Status != "done" {
@@ -398,7 +398,7 @@ func (a *App) routes(addr, token string) http.Handler {
 				doh = f(r.DoHRes.WarmMs)
 			}
 			cw.Write([]string{strconv.Itoa(r.Rank), r.Name, r.Provider, r.Country, r.ID, f(med(r.Cached)), f(med(r.Uncached)), f(med(r.RU)), f(r.Loss), f(r.Score),
-				strconv.FormatBool(r.DNSSEC), strconv.FormatBool(r.Hijack), fmt.Sprintf("%d/%d", len(r.Blocked), r.BlockedN), dot, doh, v6})
+				strconv.FormatBool(r.DNSSEC), strconv.FormatBool(r.Hijack), fmt.Sprintf("%d/%d", len(r.Blocked), r.BlockedN), dot, doh, v6, r.Dpi})
 		}
 		cw.Flush()
 	})
