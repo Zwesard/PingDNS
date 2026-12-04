@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -19,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -320,19 +322,30 @@ func TestDoTSPKIAndProbe(t *testing.T) {
 }
 
 // Формат SPKI совпадает с командой из справки роутеров: openssl ... | sha256 | base64.
+// Без оболочки (sh): пути и конвейер не зависят от ОС. На Windows тест пропускаем — там нет единого openssl.
 func TestSPKIMatchesOpenSSL(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("сверка с openssl — только на Linux/macOS")
+	}
 	if _, err := exec.LookPath("openssl"); err != nil {
 		t.Skip("нет openssl")
 	}
 	_, cert, _ := selfSigned(t)
 	f := filepath.Join(t.TempDir(), "c.pem")
 	os.WriteFile(f, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}), 0o600)
-	out, err := exec.Command("sh", "-c", "openssl x509 -in "+f+" -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | openssl enc -base64").Output()
+	pub, err := exec.Command("openssl", "x509", "-in", f, "-pubkey", "-noout").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.TrimSpace(string(out)); got != spkiPin(cert) {
-		t.Fatalf("openssl %q, у нас %q", got, spkiPin(cert))
+	cmd := exec.Command("openssl", "pkey", "-pubin", "-outform", "der")
+	cmd.Stdin = bytes.NewReader(pub)
+	der, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(der)
+	if want := base64.StdEncoding.EncodeToString(sum[:]); want != spkiPin(cert) {
+		t.Fatalf("openssl %q, у нас %q", want, spkiPin(cert))
 	}
 }
 

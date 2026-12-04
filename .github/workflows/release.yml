@@ -23,7 +23,14 @@ jobs:
       - name: Vet & tests
         run: |
           go vet ./...
-          go test ./...
+          set +e
+          go test -v ./... 2>&1 | tee test.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" -ne 0 ]; then
+            # причина падения — в аннотациях запуска, чтобы не листать логи
+            grep -E -- '--- FAIL|_test\.go:[0-9]+|panic:|FAIL' test.log | head -20 | while read -r l; do echo "::error::$l"; done
+          fi
+          exit $code
       - name: Build portable exe
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
