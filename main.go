@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-var Version = "2.2.3"
+var Version = "2.2.4"
 
 //go:embed web
 var webFS embed.FS
@@ -45,9 +45,15 @@ type App struct {
 	logs    []LogEntry
 	applied *Applied
 	busy    bool
+	upd     UpdateInfo
+	rel     *ghRelease
+	ln      net.Listener
+	port    int
+	token   string
 
-	lastSeen atomic.Int64
-	byeAt    atomic.Int64
+	lastSeen   atomic.Int64
+	byeAt      atomic.Int64
+	restarting atomic.Bool
 }
 
 func (a *App) logf(level, f string, args ...any) {
@@ -208,12 +214,13 @@ type State struct {
 	Opts    Options    `json:"opts"`
 	Applied *Applied   `json:"applied"`
 	OS      string     `json:"os"`
+	Update  UpdateInfo `json:"update"`
 }
 
 func (a *App) state() State {
 	a.mu.Lock()
 	rs := append([]Result(nil), a.results...)
-	st := State{OS: runtime.GOOS, Applied: a.applied, Version: Version, Status: a.status, Done: a.done, Total: a.total, Log: append([]LogEntry(nil), a.logs...), Opts: a.opts}
+	st := State{Update: a.upd, OS: runtime.GOOS, Applied: a.applied, Version: Version, Status: a.status, Done: a.done, Total: a.total, Log: append([]LogEntry(nil), a.logs...), Opts: a.opts}
 	if !a.started.IsZero() {
 		end := a.ended
 		if end.IsZero() {
@@ -230,6 +237,7 @@ func (a *App) state() State {
 		}
 	}
 	st.Results = rs
+	st.Update.Current = Version
 	if st.Log == nil {
 		st.Log = []LogEntry{}
 	}
@@ -265,6 +273,8 @@ func (a *App) routes(addr, token string) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		fmt.Fprint(w, page)
 	})
+	// healthz без токена: по нему обновление убеждается, что новая версия поднялась
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "pingdns "+Version) })
 	api := func(path string, h http.HandlerFunc) {
 		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 			t := r.Header.Get("X-Token")
@@ -371,6 +381,54 @@ func (a *App) routes(addr, token string) http.Handler {
 		}
 		a.logf("info", "DNS возвращён к прежним настройкам")
 	})
+	api("/api/update/check", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" {
+			http.Error(w, "POST", 405)
+			return
+		}
+		a.mu.Lock()
+		busy := a.upd.Status == "downloading" || a.upd.Status == "verifying" || a.upd.Status == "installing" || a.upd.Status == "restarting"
+		a.mu.Unlock()
+		if busy {
+			http.Error(w, "обновление уже идёт", 409)
+			return
+		}
+		err := a.checkUpdate(r.Context())
+		if err != nil {
+			a.logf("warn", "Проверка обновлений: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(a.state().Update)
+	})
+	api("/api/update/apply", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" {
+			http.Error(w, "POST", 405)
+			return
+		}
+		a.mu.Lock()
+		u, st, busyDNS := a.upd, a.status, a.busy
+		active := u.Status == "downloading" || u.Status == "verifying" || u.Status == "installing" || u.Status == "restarting"
+		ok := u.Available && u.Supported && a.rel != nil && !active && st != "running" && !busyDNS
+		if ok {
+			a.upd.Status, a.upd.Error, a.upd.Progress = "downloading", "", 0
+		}
+		a.mu.Unlock()
+		switch {
+		case active:
+			http.Error(w, "обновление уже идёт", 409)
+		case st == "running":
+			http.Error(w, "дождитесь окончания теста", 409)
+		case !u.Available:
+			http.Error(w, "нечего обновлять", 409)
+		case !u.Supported:
+			http.Error(w, "для этой системы нет файла обновления — скачайте вручную", 409)
+		case !ok:
+			http.Error(w, "сейчас обновиться нельзя", 409)
+		default:
+			go a.runUpdate()
+			w.WriteHeader(http.StatusAccepted)
+		}
+	})
 	api("/api/bye", func(w http.ResponseWriter, r *http.Request) { a.byeAt.Store(time.Now().UnixNano()) })
 	api("/api/quit", func(w http.ResponseWriter, r *http.Request) {
 		go func() { time.Sleep(200 * time.Millisecond); os.Exit(0) }()
@@ -432,25 +490,55 @@ func (a *App) watchdog(noBrowser bool) {
 
 func main() {
 	noBrowser := flag.Bool("no-browser", false, "не открывать окно (для отладки)")
-	port := flag.Int("port", 0, "порт (по умолчанию случайный)")
+	port := flag.Int("port", 0, "порт (по умолчанию постоянный, а если занят — случайный)")
+	showVer := flag.Bool("version", false, "показать версию и выйти")
+	handoff := flag.Bool("handoff", false, "служебный: запуск после обновления на прежнем порту")
+	flag.StringVar(&updateURL, "update-url", defaultUpdateURL, "служебный: адрес API релизов (для проверки обновления)")
 	flag.Parse()
+	if *showVer {
+		fmt.Println(Version)
+		return
+	}
 
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", *port))
+	var ln net.Listener
+	var err error
+	switch {
+	case *handoff && *port != 0: // после обновления нужен тот же порт, чтобы окно переподключилось само
+		ln, err = listenWithRetry(fmt.Sprintf("127.0.0.1:%d", *port), 15*time.Second)
+	case *port != 0:
+		ln, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", *port))
+	default:
+		// постоянный порт даёт окну один и тот же адрес, и настройки в браузере сохраняются между запусками
+		if ln, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", defaultPort)); err != nil {
+			ln, err = net.Listen("tcp", "127.0.0.1:0")
+		}
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 	addr := ln.Addr().String()
 	token := randHex(16)
-	app := &App{status: "idle", applied: loadApplied()}
+	if t := os.Getenv("PINGDNS_TOKEN"); *handoff && len(t) == 32 {
+		token = t
+	}
+	app := &App{status: "idle", applied: loadApplied(), ln: ln, token: token, port: ln.Addr().(*net.TCPAddr).Port}
+	app.upd.Current = Version
 	app.reset(buildList(nil))
 	app.logf("info", "PingDNS %s запущен", Version)
-	go app.watchdog(*noBrowser)
+	go cleanupOld()
+	go app.watchdog(*noBrowser && !*handoff)
 	url := "http://" + addr + "/"
-	if *noBrowser {
+	switch {
+	case *handoff:
+		app.logf("info", "Программа обновлена и перезапущена")
+	case *noBrowser:
 		fmt.Println(url)
-	} else {
+	default:
 		go openWindow(url)
 	}
 	http.Serve(ln, app.routes(addr, token))
+	if app.restarting.Load() {
+		select {} // порт закрыт ради обновления: процесс завершит горутина обновления
+	}
 }

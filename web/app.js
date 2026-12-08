@@ -13,7 +13,7 @@ const ICONS = {
 const svg = n => `<svg class="i" viewBox="0 0 24 24">${ICONS[n] || ""}</svg>`;
 const hydrate = r => $$("i[data-i]", r).forEach(e => e.replaceWith(Object.assign(document.createElement("span"), { innerHTML: svg(e.dataset.i) }).firstChild));
 
-let applyDoh = false, S = null, view = "results", sortBy = "best", filter = "all", query = "", sel = null;
+let pageVersion = null, autoChecked = false, updLater = false, applyDoh = false, S = null, view = "results", sortBy = "best", filter = "all", query = "", sel = null;
 
 async function api(path, body) {
   const r = await fetch(path, { method: body !== undefined ? "POST" : "GET", headers: { "X-Token": T, "Content-Type": "application/json" }, body: body !== undefined ? JSON.stringify(body) : undefined });
@@ -93,6 +93,37 @@ function renderCards() {
     card("Выигрыш", S.gain > 5 ? "−" + S.gain.toFixed(0) + "% задержки" : S.gain < -5 ? "уже быстро" : "—", S.gain > 5 ? "лучший честный DNS vs ваш" : S.gain < -5 ? "ваш DNS быстрее лучшего честного" : "сравнение с вашим DNS");
 }
 
+const UPD_STEPS = { downloading: "Скачивание", verifying: "Проверка файла", installing: "Установка", restarting: "Перезапуск" };
+function renderUpdate() {
+  const u = S.update || {}, b = $("#update"), busy = !!UPD_STEPS[u.status];
+  $("#curVer").textContent = S.version;
+  const info = $("#updInfo");
+  if (u.status === "checking") info.textContent = "Проверяю…";
+  else if (u.checkedAt) info.textContent = u.error && u.status === "error" && !u.latest ? "Не удалось проверить: " + u.error : u.available ? `Доступна версия ${u.latest}` : `У вас последняя версия (${S.version})`;
+  const show = busy || (u.available && !updLater) || (u.status === "error" && u.latest);
+  b.hidden = !show;
+  if (!show) return;
+  b.classList.toggle("err", u.status === "error");
+  if (busy) {
+    b.innerHTML = `<div class="row"><div><h3>Обновление до версии ${esc(u.latest)}</h3><div class="muted">${UPD_STEPS[u.status]}${u.status === "downloading" ? " · " + Math.round(u.progress) + "%" : "…"} Не закрывайте окно — программа перезапустится сама.</div></div></div><div class="pbar"><span style="width:${u.status === "downloading" ? u.progress : 100}%"></span></div>`;
+  } else if (u.status === "error") {
+    b.innerHTML = `<div class="row"><div><h3>Не удалось обновиться</h3><div class="muted">${esc(u.error)}</div></div><div><a class="btn" href="${esc(u.url)}" target="_blank" rel="noopener">Скачать вручную</a> <button class="btn primary" data-upd-apply>Повторить</button></div></div>`;
+  } else {
+    b.innerHTML = `<div class="row"><div><h3>Доступна новая версия ${esc(u.latest)}</h3><div class="muted">У вас ${esc(S.version)}.${u.supported ? "" : " Для этой системы автообновления нет."}</div></div>
+      <div>${u.supported ? `<button class="btn primary" data-upd-apply${S.status === "running" ? " disabled title=\"Дождитесь окончания теста\"" : ""}>Обновить сейчас</button>` : `<a class="btn primary" href="${esc(u.url)}" target="_blank" rel="noopener">Скачать</a>`} <button class="btn ghost" data-upd-later>Позже</button></div></div>
+      ${u.notes ? `<details><summary>Что нового</summary><pre>${esc(u.notes)}</pre></details>` : ""}`;
+  }
+}
+async function checkUpdate(manual) {
+  const info = $("#updInfo");
+  if (manual) info.textContent = "Проверяю…";
+  try { await api("/api/update/check", {}); updLater = false; await tick(); }
+  catch (err) { if (manual) info.textContent = "Не удалось проверить: " + err.message; }
+}
+async function applyUpdate() {
+  try { await api("/api/update/apply", {}); await tick(); } catch (err) { toast("Не удалось: " + err.message); }
+}
+
 function renderApplied() {
   const b = $("#applied"), a = S.applied;
   b.hidden = !a;
@@ -168,7 +199,7 @@ function renderHead() {
 
 function render() {
   if (!S) return;
-  renderHead(); renderApplied(); renderDpi(); renderCards(); renderRows(); renderLog();
+  renderHead(); renderUpdate(); renderApplied(); renderDpi(); renderCards(); renderRows(); renderLog();
   if (view === "reco") renderReco();
   if (sel) drawer(sel, true);
 }
@@ -273,6 +304,8 @@ document.addEventListener("click", e => {
   let el;
   if ((el = t.closest("[data-view]"))) return setView(el.dataset.view);
   if ((el = t.closest("[data-f]"))) { filter = el.dataset.f; $$("#chips button").forEach(b => b.classList.toggle("on", b === el)); return renderRows(); }
+  if (t.closest("[data-upd-apply]")) return applyUpdate();
+  if (t.closest("[data-upd-later]")) { updLater = true; return renderUpdate(); }
   if ((el = t.closest("[data-copyips]"))) { const r = S.results.find(x => x.id === el.dataset.copyips); return r && copy(ipsText(r)); }
   if ((el = t.closest("[data-copy]"))) return copy(el.dataset.copy);
   if ((el = t.closest("[data-apply]"))) return applyDns(el.dataset.apply);
@@ -306,6 +339,8 @@ $("#btnRun").addEventListener("click", async () => {
     await tick();
   } catch (err) { toast("Ошибка: " + err.message); }
 });
+$("#btnCheckUpd").addEventListener("click", () => checkUpdate(true));
+$("#oAutoUpd").addEventListener("change", e => { try { localStorage.setItem("pingdns.autoUpdate", e.target.checked ? "1" : "0"); } catch { } });
 $("#btnCsv").addEventListener("click", e => { e.preventDefault(); location.href = "/api/export.csv?t=" + T; });
 $("#btnQuit").addEventListener("click", e => { e.preventDefault(); api("/api/quit", {}).finally(() => window.close()); });
 $$("#v-settings input, #v-settings textarea").forEach(i => i.addEventListener("change", saveOpts));
@@ -314,7 +349,23 @@ addEventListener("pagehide", () => navigator.sendBeacon("/api/bye?t=" + T));
 let timer;
 async function tick() {
   clearTimeout(timer);
-  try { S = await api("/api/state"); render(); } catch { }
+  try {
+    S = await api("/api/state");
+    if (pageVersion === null) {
+      pageVersion = S.version;
+      try {
+        const upd = sessionStorage.getItem("pingdns.updated");
+        if (upd) { sessionStorage.removeItem("pingdns.updated"); toast("Программа обновлена до версии " + upd); }
+        $("#oAutoUpd").checked = localStorage.getItem("pingdns.autoUpdate") !== "0";
+        if (!autoChecked && localStorage.getItem("pingdns.autoUpdate") !== "0") { autoChecked = true; checkUpdate(false); }
+      } catch { }
+    } else if (S.version !== pageVersion) { // программа перезапустилась в новой версии — подгружаем новый интерфейс
+      try { sessionStorage.setItem("pingdns.updated", S.version); } catch { }
+      location.reload();
+      return;
+    }
+    render();
+  } catch { }
   timer = setTimeout(tick, S?.status === "running" ? 600 : 1500);
 }
 hydrate(document); loadOpts(); tick();

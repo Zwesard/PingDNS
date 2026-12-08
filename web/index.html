@@ -31,6 +31,8 @@
     <div class="right"><span id="pill" class="pill"><i data-i="radar"></i><span id="pillText">Готов</span></span></div>
   </header>
 
+  <div id="update" class="card update" hidden></div>
+
   <!-- Результаты -->
   <section id="v-results" class="view">
     <div id="applied" class="card applied" hidden></div>
@@ -104,6 +106,13 @@
         <p class="muted">По одному адресу в строке: <code>192.168.1.1</code> или <code>10.0.0.1:5353</code>. Они попадут в тот же список.</p>
         <textarea id="oCustom" class="input" rows="6" placeholder="1.2.3.4&#10;5.6.7.8"></textarea>
       </div>
+    </div>
+    <div class="card pad">
+      <h2>Обновления</h2>
+      <div class="field"><span>Установлена версия <b id="curVer">—</b></span><button id="btnCheckUpd" class="btn">Проверить обновления</button></div>
+      <div id="updInfo" class="muted" style="min-height:18px"></div>
+      <label class="check"><input id="oAutoUpd" type="checkbox" checked> Проверять обновления при запуске</label>
+      <p class="muted">Проверка обращается к GitHub (api.github.com) и передаёт только номер вашей версии. Обновление скачивается с GitHub, сверяется по SHA-256, программа заменяет свой файл и перезапускается сама.</p>
     </div>
   </section>
 
