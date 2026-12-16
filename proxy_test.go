@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"net"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,6 +14,11 @@ import (
 
 // startFixedDNS — тестовый DNS (UDP+TCP на одном порту): на любой запрос отвечает A=ip с TTL 60 и считает запросы.
 func startFixedDNS(t *testing.T, ip string, hits *atomic.Int64) int {
+	return startFixedDNSDelay(t, ip, hits, 0)
+}
+
+// startFixedDNSDelay — то же, но с искусственной задержкой ответа (имитация медленного сервера).
+func startFixedDNSDelay(t *testing.T, ip string, hits *atomic.Int64, delay time.Duration) int {
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -41,9 +47,13 @@ func startFixedDNS(t *testing.T, ip string, hits *atomic.Int64) int {
 			if err != nil {
 				return
 			}
-			if r := answer(append([]byte(nil), buf[:n]...)); r != nil {
-				pc.WriteTo(r, addr)
-			}
+			q := append([]byte(nil), buf[:n]...)
+			go func() {
+				if r := answer(q); r != nil {
+					time.Sleep(delay)
+					pc.WriteTo(r, addr)
+				}
+			}()
 		}
 	}()
 	if ln, err := net.Listen("tcp", pc.LocalAddr().String()); err == nil {
@@ -84,6 +94,30 @@ func testProxy(t *testing.T, servers map[string]Server, cfg ProxyConfig) (*Proxy
 	t.Cleanup(p.Stop)
 	_, addr := p.Running()
 	return p, addr
+}
+
+// waitProbed ждёт, пока фоновые пробы измерят все серверы (иначе они попадают в подсчёт обращений).
+func waitProbed(t *testing.T, p *Proxy) {
+	t.Helper()
+	end := time.Now().Add(6 * time.Second)
+	for time.Now().Before(end) {
+		done := true
+		for _, u := range p.knownUpstreams() {
+			p.latMu.Lock()
+			st := p.lat[u.key]
+			ok := st != nil && (st.n > 0 || st.fails > 0)
+			p.latMu.Unlock()
+			if !ok {
+				done = false
+			}
+		}
+		if done {
+			time.Sleep(30 * time.Millisecond)
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("пробы серверов не завершились")
 }
 
 func srvAt(id string, port int) Server {
@@ -136,6 +170,8 @@ func TestProxyCache(t *testing.T) {
 	var hits atomic.Int64
 	srvs := map[string]Server{"def": srvAt("def", startFixedDNS(t, "1.1.1.1", &hits))}
 	p, addr := testProxy(t, srvs, ProxyConfig{Default: []Endpoint{{ID: "def", Proto: "udp"}}, Cache: true})
+	waitProbed(t, p)
+	hits.Store(0)
 	for i := 0; i < 3; i++ {
 		if firstIP(askProxy(t, addr, "cached.test")) != "1.1.1.1" {
 			t.Fatal("неверный ответ")
@@ -207,6 +243,7 @@ func TestProxyDoTReuse(t *testing.T) {
 	port := startDoT(t, c)
 	srv := Server{ID: "dot", IPs: []string{"127.0.0.1"}, DoT: "dns.test", DoTPort: port}
 	p, addr := testProxy(t, map[string]Server{"dot": srv}, ProxyConfig{Default: []Endpoint{{ID: "dot", Proto: "dot"}}})
+	waitProbed(t, p)
 	for i := 0; i < 4; i++ {
 		if m := askProxy(t, addr, "dot.test"); m.RCode != 0 || len(m.IPs) == 0 {
 			t.Fatalf("DoT-запрос %d: %+v", i, m)
@@ -306,3 +343,146 @@ func TestProxyStateEmptyListsAreArrays(t *testing.T) {
 		}
 	}
 }
+
+// ---------- балансировка ----------
+
+func hitsAfterProbe(t *testing.T, p *Proxy, hits ...*atomic.Int64) {
+	t.Helper()
+	waitProbed(t, p)
+	for _, h := range hits {
+		h.Store(0)
+	}
+}
+
+func TestStrategyFastest(t *testing.T) {
+	var hs, hf atomic.Int64
+	srvs := map[string]Server{"slow": srvAt("slow", startFixedDNSDelay(t, "1.1.1.1", &hs, 80*time.Millisecond)), "fast": srvAt("fast", startFixedDNSDelay(t, "2.2.2.2", &hf, 3*time.Millisecond))}
+	p, addr := testProxy(t, srvs, ProxyConfig{Strategy: "fastest", Default: []Endpoint{{ID: "slow", Proto: "udp"}, {ID: "fast", Proto: "udp"}}})
+	hitsAfterProbe(t, p, &hs, &hf)
+	for i := 0; i < 12; i++ {
+		if got := firstIP(askProxy(t, addr, "q"+strings.Repeat("x", i)+".test")); got != "2.2.2.2" {
+			t.Fatalf("запрос %d ушёл не на самый быстрый сервер: %s", i, got)
+		}
+	}
+	if hs.Load() != 0 || hf.Load() != 12 {
+		t.Fatalf("медленный получил %d, быстрый %d запросов", hs.Load(), hf.Load())
+	}
+	// при стратегии «по порядку» тот же набор идёт на первый (медленный) сервер
+	p.SetConfig(ProxyConfig{Strategy: "order", Default: []Endpoint{{ID: "slow", Proto: "udp"}, {ID: "fast", Proto: "udp"}}})
+	if got := firstIP(askProxy(t, addr, "order.test")); got != "1.1.1.1" {
+		t.Fatalf("«по порядку» должен идти на первый: %s", got)
+	}
+}
+
+func TestStrategyP2SharesLoadAndSkipsSlow(t *testing.T) {
+	var ha, hb, hc atomic.Int64
+	srvs := map[string]Server{
+		"a": srvAt("a", startFixedDNSDelay(t, "1.1.1.1", &ha, 2*time.Millisecond)),
+		"b": srvAt("b", startFixedDNSDelay(t, "2.2.2.2", &hb, 6*time.Millisecond)),
+		"c": srvAt("c", startFixedDNSDelay(t, "3.3.3.3", &hc, 90*time.Millisecond)),
+	}
+	p, addr := testProxy(t, srvs, ProxyConfig{Strategy: "p2", Default: []Endpoint{{ID: "c", Proto: "udp"}, {ID: "a", Proto: "udp"}, {ID: "b", Proto: "udp"}}})
+	hitsAfterProbe(t, p, &ha, &hb, &hc)
+	for i := 0; i < 100; i++ {
+		askProxy(t, addr, "p"+strings.Repeat("y", i%9)+string(rune('a'+i%26))+".test")
+	}
+	if hc.Load() != 0 {
+		t.Fatalf("самый медленный не должен получать запросы, получил %d", hc.Load())
+	}
+	if ha.Load() < 25 || hb.Load() < 25 {
+		t.Fatalf("нагрузка не поделилась между двумя быстрыми: %d и %d", ha.Load(), hb.Load())
+	}
+}
+
+func TestStrategyRace(t *testing.T) {
+	var hs, hf atomic.Int64
+	srvs := map[string]Server{"slow": srvAt("slow", startFixedDNSDelay(t, "1.1.1.1", &hs, 150*time.Millisecond)), "fast": srvAt("fast", startFixedDNSDelay(t, "2.2.2.2", &hf, 4*time.Millisecond))}
+	p, addr := testProxy(t, srvs, ProxyConfig{Strategy: "race", Default: []Endpoint{{ID: "slow", Proto: "udp"}, {ID: "fast", Proto: "udp"}}})
+	hitsAfterProbe(t, p, &hs, &hf)
+	start := time.Now()
+	for i := 0; i < 5; i++ {
+		if got := firstIP(askProxy(t, addr, "race"+string(rune('a'+i))+".test")); got != "2.2.2.2" {
+			t.Fatalf("в гонке победил %s", got)
+		}
+	}
+	if el := time.Since(start); el > 120*time.Millisecond {
+		t.Fatalf("гонка не ускорила ответы: 5 запросов за %v", el)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if hs.Load() == 0 || hf.Load() != 5 {
+		t.Fatalf("оба сервера должны получать запрос: медленный %d, быстрый %d", hs.Load(), hf.Load())
+	}
+	// проигравший в гонке не должен считаться неисправным
+	if p.isDown(upKey(t, p, "slow")) {
+		t.Fatal("проигравший в гонке попал в список неисправных")
+	}
+}
+
+func upKey(t *testing.T, p *Proxy, id string) string {
+	t.Helper()
+	for _, u := range p.knownUpstreams() {
+		if strings.Contains(u.addr, "127.0.0.1") {
+			s, _, _ := p.lookup(id)
+			if u.addr == "127.0.0.1:"+itoa(s.Port) {
+				return u.key
+			}
+		}
+	}
+	t.Fatalf("нет сервера %s", id)
+	return ""
+}
+
+func itoa(n int) string { return strconvItoa(n) }
+
+// «Чёрная дыра»: сокет есть, но не отвечает — клиент ждёт таймаут. После сбоя сервер отодвигается.
+func TestFailedServerIsSkipped(t *testing.T) {
+	hole, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hole.Close()
+	var hok atomic.Int64
+	srvs := map[string]Server{"hole": srvAt("hole", hole.LocalAddr().(*net.UDPAddr).Port), "ok": srvAt("ok", startFixedDNS(t, "9.9.9.9", &hok))}
+	p, addr := testProxy(t, srvs, ProxyConfig{Strategy: "order", Default: []Endpoint{{ID: "hole", Proto: "udp"}, {ID: "ok", Proto: "udp"}}})
+	waitProbed(t, p) // проба узнаёт, что «hole» молчит
+	start := time.Now()
+	for i := 0; i < 6; i++ {
+		if got := firstIP(askProxy(t, addr, "skip"+string(rune('a'+i))+".test")); got != "9.9.9.9" {
+			t.Fatalf("ответ %q", got)
+		}
+	}
+	if el := time.Since(start); el > 600*time.Millisecond {
+		t.Fatalf("6 запросов заняли %v: молчащий сервер не отодвинут", el)
+	}
+}
+
+func TestRankAndPenaltyUnit(t *testing.T) {
+	p := newProxy(func(string) (Server, *Result, bool) { return Server{}, nil, false })
+	a := []upstream{{key: "a", seedMs: 50}}
+	b := []upstream{{key: "b", seedMs: 20}}
+	c := []upstream{{key: "c", seedMs: 5}}
+	if r := p.rank([][]upstream{a, b, c}, "fastest"); r[0][0].key != "c" || r[1][0].key != "b" || r[2][0].key != "a" {
+		t.Fatalf("порядок по скорости: %v", r)
+	}
+	if r := p.rank([][]upstream{a, b, c}, "order"); r[0][0].key != "a" {
+		t.Fatal("«по порядку» не должен переставлять")
+	}
+	p.recordFail("c") // самый быстрый сломался — уходит в конец
+	if r := p.rank([][]upstream{a, b, c}, "fastest"); r[0][0].key != "b" || r[2][0].key != "c" {
+		t.Fatalf("неисправный должен быть последним: %v", r)
+	}
+	p.latMu.Lock()
+	p.lat["c"].failUntil = time.Now().Add(-time.Second) // срок вышел
+	p.latMu.Unlock()
+	if r := p.rank([][]upstream{a, b, c}, "fastest"); r[0][0].key != "c" {
+		t.Fatal("после срока сервер должен вернуться")
+	}
+	// скользящее среднее: свежие замеры весят больше старых
+	p.recordOK("a", 100)
+	p.recordOK("a", 10)
+	if st := p.lat["a"]; st.n != 2 || st.ewma < 60 || st.ewma > 80 {
+		t.Fatalf("ewma=%v", st.ewma)
+	}
+}
+
+func strconvItoa(n int) string { return strconv.Itoa(n) }

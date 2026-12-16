@@ -37,6 +37,7 @@ type ProxyConfig struct {
 	Rules     []Rule     `json:"rules"`     // исключения по доменам
 	Cache     bool       `json:"cache"`     // кэшировать ответы
 	AutoStart bool       `json:"autoStart"` // запускать прокси вместе с программой
+	Strategy  string     `json:"strategy"`  // order | fastest | p2 | race — как выбирать из нескольких серверов
 }
 
 var patRe = regexp.MustCompile(`^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?)*$`)
@@ -75,6 +76,13 @@ func normEndpoints(eps []Endpoint) error {
 }
 
 func (c *ProxyConfig) normalize() error {
+	switch c.Strategy {
+	case "":
+		c.Strategy = stratOrder
+	case stratOrder, stratFastest, stratP2, stratRace:
+	default:
+		return fmt.Errorf("неизвестная стратегия «%s»", c.Strategy)
+	}
 	if len(c.Rules) > 300 {
 		return errors.New("не больше 300 правил")
 	}
@@ -319,10 +327,12 @@ func (c *respCache) clear() {
 // ---------- восходящие серверы ----------
 
 type upstream struct {
-	label string // «1.1.1.1 · DoH»
-	kind  string // udp | dot | doh
-	addr  string // host:port
-	host  string // имя TLS (dot) или URL (doh)
+	label  string  // «1.1.1.1 · DoH»
+	kind   string  // udp | dot | doh
+	addr   string  // host:port
+	host   string  // имя TLS (dot) или URL (doh)
+	key    string  // для учёта скорости
+	seedMs float64 // оценка из теста, пока нет своих замеров
 }
 
 // ProxyLog — одна запись журнала запросов.
@@ -359,20 +369,27 @@ type Proxy struct {
 	listen  string
 	running bool
 	sem     chan struct{}
+	latMu   sync.Mutex
+	lat     map[string]*latStat
+	stopPr  chan struct{}
 
 	total, cached, blocked, errs atomic.Int64
 	sumMicros                    atomic.Int64
 }
 
 func newProxy(lookup func(string) (Server, *Result, bool)) *Proxy {
-	return &Proxy{lookup: lookup, cache: newCache(5000), dot: map[string]*dotPool{}, doh: map[string]*http.Client{}, sem: make(chan struct{}, 512)}
+	return &Proxy{lookup: lookup, cache: newCache(5000), dot: map[string]*dotPool{}, doh: map[string]*http.Client{}, sem: make(chan struct{}, 512), lat: map[string]*latStat{}}
 }
 
 func (p *Proxy) SetConfig(c ProxyConfig) {
 	p.mu.Lock()
 	p.cfg = c
+	run := p.running
 	p.mu.Unlock()
 	p.cache.clear()
+	if run {
+		go p.probeAll(false)
+	}
 }
 
 func (p *Proxy) Config() ProxyConfig {
@@ -406,18 +423,41 @@ func (p *Proxy) resolve(ep Endpoint) []upstream {
 	}
 	var out []upstream
 	okEnc := func(e *Enc) bool { return e == nil || e.OK } // не проверяли — пробуем; проверяли и не прошло — пропускаем
+	seed := func(kind string) float64 {                    // оценка скорости из теста, пока нет своих замеров
+		if res == nil {
+			return 0
+		}
+		switch kind {
+		case "udp":
+			if res.Cached != nil {
+				return res.Cached.Med
+			}
+		case "doh":
+			if res.DoHRes != nil && res.DoHRes.OK {
+				return res.DoHRes.WarmMs
+			}
+		case "dot":
+			if res.DoTRes != nil && res.DoTRes.OK {
+				return res.DoTRes.WarmMs
+			}
+		}
+		return 0
+	}
+	mk := func(kind, addr, host string) upstream {
+		return upstream{label: srv.IPs[0] + " · " + map[string]string{"udp": "UDP", "dot": "DoT", "doh": "DoH"}[kind], kind: kind, addr: addr, host: host, key: kind + "|" + addr + "|" + host, seedMs: seed(kind)}
+	}
 	add := func(kind string) {
 		switch kind {
 		case "doh":
 			if srv.DoH != "" && (ep.Proto == "doh" || okEnc(resDoH(res))) {
-				out = append(out, upstream{label: srv.IPs[0] + " · DoH", kind: "doh", addr: net.JoinHostPort(ip, strconv.Itoa(dohPort)), host: srv.DoH})
+				out = append(out, mk("doh", net.JoinHostPort(ip, strconv.Itoa(dohPort)), srv.DoH))
 			}
 		case "dot":
 			if srv.DoT != "" && (ep.Proto == "dot" || okEnc(resDoT(res))) {
-				out = append(out, upstream{label: srv.IPs[0] + " · DoT", kind: "dot", addr: net.JoinHostPort(ip, strconv.Itoa(dotPort)), host: srv.DoT})
+				out = append(out, mk("dot", net.JoinHostPort(ip, strconv.Itoa(dotPort)), srv.DoT))
 			}
 		case "udp":
-			out = append(out, upstream{label: srv.IPs[0] + " · UDP", kind: "udp", addr: net.JoinHostPort(ip, strconv.Itoa(udpPort))})
+			out = append(out, mk("udp", net.JoinHostPort(ip, strconv.Itoa(udpPort)), ""))
 		}
 	}
 	if ep.Proto == "auto" || ep.Proto == "" {
@@ -462,6 +502,7 @@ func udpExchange(ctx context.Context, addr string, pkt []byte, timeout time.Dura
 	}
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(timeout))
+	defer context.AfterFunc(ctx, func() { c.SetDeadline(time.Now()) })() // отмена (например, проигрыш в гонке) прерывает ожидание
 	if _, err := c.Write(pkt); err != nil {
 		return nil, err
 	}
@@ -515,6 +556,7 @@ func tcpExchange(ctx context.Context, addr string, pkt []byte, timeout time.Dura
 		return nil, err
 	}
 	defer c.Close()
+	defer context.AfterFunc(ctx, func() { c.SetDeadline(time.Now()) })()
 	return framedExchange(c, pkt, timeout)
 }
 
@@ -573,12 +615,17 @@ func (d *dotPool) exchange(ctx context.Context, pkt []byte, timeout time.Duratio
 		if err != nil {
 			return nil, err
 		}
+		stop := context.AfterFunc(ctx, func() { c.SetDeadline(time.Now()) })
 		r, err := framedExchange(c, pkt, timeout)
+		stop()
 		if err == nil {
 			d.put(c)
 			return r, nil
 		}
 		c.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if !reused { // свежее соединение не сработало — повторять нет смысла
 			return nil, err
 		}
@@ -674,10 +721,8 @@ func (p *Proxy) handle(ctx context.Context, pkt []byte, tcp bool) []byte {
 		p.addLog(ProxyLog{T: time.Now().Format("15:04:05"), Name: q.name, Type: qtypeName(q.qtype), Rule: rule, Up: up, Ms: float64(time.Since(start).Microseconds()) / 1000, Status: status, RCode: rcode})
 	}
 	if !ok { // нестандартный запрос — просто пересылаем на основной сервер
-		for _, u := range p.upstreams(cfg.Default) {
-			if r, err := p.exchange(ctx, u, pkt, tcp); err == nil {
-				return r
-			}
+		if r, _, err := p.query(ctx, p.groups(cfg.Default), cfg.Strategy, pkt, tcp); err == nil {
+			return r
 		}
 		return nil
 	}
@@ -701,26 +746,21 @@ func (p *Proxy) handle(ctx context.Context, pkt []byte, tcp bool) []byte {
 			return finishUDP(r, q, tcp)
 		}
 	}
-	var lastErr error = errors.New("не настроен ни один сервер")
-	for _, u := range p.upstreams(eps) {
-		r, err := p.exchange(ctx, u, pkt, tcp)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		if cfg.Cache {
-			if ttl, ok := respTTL(r); ok {
-				if ttl > 3600 {
-					ttl = 3600
-				}
-				p.cache.set(key, r, time.Duration(ttl)*time.Second)
-			}
-		}
-		logf(ruleName, u.label, "ok", int(binary.BigEndian.Uint16(r[2:])&0xF))
-		return finishUDP(r, q, tcp)
+	r, u, err := p.query(ctx, p.groups(eps), cfg.Strategy, pkt, tcp)
+	if err != nil {
+		logf(ruleName, shortErr(err), "error", 2)
+		return finishUDP(reply(pkt, q, 2), q, tcp)
 	}
-	logf(ruleName, shortErr(lastErr), "error", 2)
-	return finishUDP(reply(pkt, q, 2), q, tcp)
+	if cfg.Cache {
+		if ttl, ok := respTTL(r); ok {
+			if ttl > 3600 {
+				ttl = 3600
+			}
+			p.cache.set(key, r, time.Duration(ttl)*time.Second)
+		}
+	}
+	logf(ruleName, u.label, "ok", int(binary.BigEndian.Uint16(r[2:])&0xF))
+	return finishUDP(r, q, tcp)
 }
 
 // finishUDP: если ответ не помещается в UDP-буфер клиента — отдаём усечённый ответ (клиент повторит по TCP).
@@ -758,7 +798,10 @@ func (p *Proxy) Start(listen string) error {
 	}
 	p.mu.Lock()
 	p.pc, p.tcp, p.listen, p.running = pc, ln, pc.LocalAddr().String(), true
+	p.stopPr = make(chan struct{})
+	stop := p.stopPr
 	p.mu.Unlock()
+	go p.probeLoop(stop)
 	go p.serveUDP(pc)
 	if ln != nil {
 		go p.serveTCP(ln)
@@ -772,6 +815,7 @@ func (p *Proxy) Stop() {
 	if !p.running {
 		return
 	}
+	close(p.stopPr)
 	p.pc.Close()
 	if p.tcp != nil {
 		p.tcp.Close()
@@ -843,6 +887,7 @@ type ProxyState struct {
 	Config  ProxyConfig `json:"config"`
 	Stats   ProxyStats  `json:"stats"`
 	Log     []ProxyLog  `json:"log"`
+	Servers []UpStat    `json:"servers"` // скорость серверов, по которым идёт выбор
 }
 
 func (p *Proxy) State() ProxyState {
@@ -867,5 +912,5 @@ func (p *Proxy) State() ProxyState {
 	if cfg.Rules == nil {
 		cfg.Rules = []Rule{}
 	}
-	return ProxyState{Running: run, Listen: listen, Config: cfg, Stats: st, Log: logs}
+	return ProxyState{Running: run, Listen: listen, Config: cfg, Stats: st, Log: logs, Servers: p.upStats()}
 }
