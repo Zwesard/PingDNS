@@ -6,6 +6,7 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": 
 const ICONS = {
   gauge: '<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>', shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>',
   logs: '<path d="M13 12h8M13 18h8M13 6h8M3 12h1M3 18h1M3 6h1M8 12h1M8 18h1M8 6h1"/>', gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  route: '<circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/>',
   radar: '<path d="M19.07 4.93A10 10 0 0 0 6.99 3.34"/><path d="M4 6h.01"/><path d="M2.29 9.62A10 10 0 1 0 21.31 8.35"/><path d="M16.24 7.76A6 6 0 1 0 8.23 16.67"/><path d="M12 18h.01"/><path d="M17.99 11.66A6 6 0 0 1 15.77 16.67"/><circle cx="12" cy="12" r="2"/><path d="m13.41 10.59 5.66-5.66"/>',
   play: '<path d="m6 3 14 9-14 9z"/>', stop: '<rect x="5" y="5" width="14" height="14" rx="2"/>', download: '<path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/>',
   copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>', x: '<path d="M18 6 6 18M6 6l12 12"/>', chev: '<path d="m9 18 6-6-6-6"/>'
@@ -199,6 +200,7 @@ function renderHead() {
 
 function render() {
   if (!S) return;
+  $("#pxDot").hidden = !S.proxyOn;
   renderHead(); renderUpdate(); renderApplied(); renderDpi(); renderCards(); renderRows(); renderLog();
   if (view === "reco") renderReco();
   if (sel) drawer(sel, true);
@@ -297,13 +299,14 @@ function setView(v) {
   view = v;
   $$(".tabs button").forEach(b => b.classList.toggle("on", b.dataset.view === v));
   $$(".view").forEach(s => s.hidden = s.id !== "v-" + v);
-  if (S) render(); if (v === "reco" && S) renderReco();
+  if (S) render(); if (v === "reco" && S) renderReco(); if (v === "rules") fetchPx();
 }
 document.addEventListener("click", e => {
   const t = e.target;
   let el;
   if ((el = t.closest("[data-view]"))) return setView(el.dataset.view);
   if ((el = t.closest("[data-f]"))) { filter = el.dataset.f; $$("#chips button").forEach(b => b.classList.toggle("on", b === el)); return renderRows(); }
+  if ((el = t.closest("button[data-px]"))) return pxAction(el.dataset.px, el);
   if (t.closest("[data-upd-apply]")) return applyUpdate();
   if (t.closest("[data-upd-later]")) { updLater = true; return renderUpdate(); }
   if ((el = t.closest("[data-copyips]"))) { const r = S.results.find(x => x.id === el.dataset.copyips); return r && copy(ipsText(r)); }
@@ -342,9 +345,128 @@ $("#btnRun").addEventListener("click", async () => {
 $("#btnCheckUpd").addEventListener("click", () => checkUpdate(true));
 $("#oAutoUpd").addEventListener("change", e => { try { localStorage.setItem("pingdns.autoUpdate", e.target.checked ? "1" : "0"); } catch { } });
 $("#btnCsv").addEventListener("click", e => { e.preventDefault(); location.href = "/api/export.csv?t=" + T; });
-$("#btnQuit").addEventListener("click", e => { e.preventDefault(); api("/api/quit", {}).finally(() => window.close()); });
+$("#btnQuit").addEventListener("click", async e => {
+  e.preventDefault();
+  if (S?.applied?.serverId === "proxy" && confirm("Системный DNS указывает на локальный прокси, который закроется вместе с программой.\n\nОК — вернуть прежний DNS и выйти.\nОтмена — выйти, оставив DNS как есть (интернет продолжит работать через запасной DNS, но без правил).")) {
+    toast("Подтвердите запрос Windows (UAC)…");
+    try { await api("/api/proxy/system", { enable: false }); } catch (err) { toast("Не удалось вернуть DNS: " + err.message.trim()); return; }
+  }
+  api("/api/quit", {}).finally(() => window.close());
+});
 $$("#v-settings input, #v-settings textarea").forEach(i => i.addEventListener("change", saveOpts));
 addEventListener("pagehide", () => navigator.sendBeacon("/api/bye?t=" + T));
+
+
+/* ---- DNS-прокси: правила по доменам ---- */
+let PX = null, draft = null, dirty = false;
+const PROTOS = [["auto", "авто (лучший)"], ["doh", "DoH"], ["dot", "DoT"], ["udp", "обычный UDP"]];
+const protoOpts = p => PROTOS.map(([v, l]) => `<option value="${v}"${v === p ? " selected" : ""}>${l}</option>`).join("");
+const serverOpts = sel => (S?.results || []).map(r => `<option value="${esc(r.id)}"${r.id === sel ? " selected" : ""}>${esc(r.name)} · ${esc(r.id)}</option>`).join("");
+const firstId = () => S?.recos?.[0]?.id || S?.results?.[0]?.id || "";
+const clone = o => JSON.parse(JSON.stringify(o));
+function markDirty() { dirty = true; $("#pxDirty").textContent = "Есть несохранённые изменения"; }
+
+function renderPxEditor() {
+  if (!draft) return;
+  $("#pxCache").checked = !!draft.cache; $("#pxAuto").checked = !!draft.autoStart;
+  $("#pxDef").innerHTML = draft.default.length ? draft.default.map((e, i) => `<div class="def-row"><span class="n muted">${i + 1}</span>
+    <select class="input" data-k="def" data-i="${i}" data-f="id">${serverOpts(e.id)}</select><select class="input" data-k="def" data-i="${i}" data-f="proto">${protoOpts(e.proto)}</select>
+    <button class="xbtn" data-px="del-def" data-i="${i}" title="Убрать">${svg("x")}</button></div>`).join("")
+    : '<div class="muted">Пока пусто: нажмите «Взять лучшие из теста» или «+ Сервер».</div>';
+  $("#pxRules").innerHTML = draft.rules.length ? draft.rules.map((r, i) => {
+    const up = (r.upstream && r.upstream[0]) || { id: firstId(), proto: "auto" };
+    return `<div class="rule-row"><input class="input" data-k="rule" data-i="${i}" data-f="pattern" value="${esc(r.pattern)}" placeholder="например: ru" spellcheck="false">
+      <select class="input" data-k="rule" data-i="${i}" data-f="action"><option value="forward"${r.action === "forward" ? " selected" : ""}>Через сервер</option><option value="block"${r.action === "block" ? " selected" : ""}>Блокировать</option></select>
+      ${r.action === "forward" ? `<select class="input" data-k="rule" data-i="${i}" data-f="id">${serverOpts(up.id)}</select><select class="input" data-k="rule" data-i="${i}" data-f="proto">${protoOpts(up.proto)}</select>` : '<span class="muted">ответ «нет такого домена»</span><span></span>'}
+      <button class="xbtn" data-px="del-rule" data-i="${i}" title="Удалить">${svg("x")}</button></div>`;
+  }).join("") : '<div class="muted">Правил нет: все домены идут на основные серверы.</div>';
+}
+
+function renderPxLive() {
+  if (!PX) return;
+  const run = PX.running, st = PX.stats;
+  $("#pxStatus").innerHTML = run ? `<span class="badge ok">работает</span> ${esc(PX.listen)}${PX.system ? " · <b>системный DNS указывает на прокси</b>" : ""}` : '<span class="badge muted">остановлен</span>';
+  const t = $("#pxToggle"); t.textContent = run ? "Остановить" : "Запустить"; t.className = "btn " + (run ? "danger" : "primary");
+  const sys = $("#pxSys"); sys.hidden = S?.os !== "windows"; sys.textContent = PX.system ? "Вернуть прежний DNS" : "Сделать системным DNS"; sys.disabled = !run && !PX.system;
+  const pct = st.total ? Math.round(st.cached * 100 / st.total) : 0;
+  const c = (k, v) => `<div class="stat"><small>${k}</small><b>${v}</b></div>`;
+  $("#pxStats").innerHTML = c("Запросов", st.total) + c("Из кэша", `${st.cached} (${pct}%)`) + c("Заблокировано", st.blocked) + c("Ошибок", st.errors) + c("Средний ответ", fmt(st.avgMs) + " мс");
+  $("#pxHint").textContent = "Прокси принимает DNS-запросы на этом компьютере (127.0.0.1:53) и для каждого домена выбирает сервер по вашим правилам." + (PX.fallback ? ` Системным DNS будут 127.0.0.1 и запасной ${PX.fallback}: если прокси остановится, интернет продолжит работать (но без правил).` : "") + " Правила по программам невозможны: DNS-запрос не содержит сведений о программе-отправителе.";
+  const cls = { ok: "ok", cache: "ok", block: "warn", error: "danger" }, lbl = { ok: "ответ", cache: "кэш", block: "блок", error: "ошибка" };
+  $("#pxLog").innerHTML = PX.log.length ? PX.log.map(e => `<tr><td class="muted">${esc(e.t)}</td><td class="mono">${esc(e.name)}</td><td>${esc(e.type)}</td><td>${esc(e.rule)}</td><td class="mono muted">${esc(e.up)}</td><td class="r ms">${fmt(e.ms)}</td><td><span class="badge ${cls[e.status]}">${lbl[e.status]}</span></td></tr>`).join("")
+    : '<tr><td colspan="7" class="empty">Запросов пока не было</td></tr>';
+}
+
+async function fetchPx() {
+  try {
+    PX = await api("/api/proxy");
+    if (!draft || !dirty) { draft = clone(PX.config); renderPxEditor(); }
+    renderPxLive();
+  } catch { }
+}
+
+async function pxPost(path, body) {
+  try { PX = await api(path, body ?? {}); renderPxLive(); return true; }
+  catch (err) { toast(err.message.trim()); return false; }
+}
+async function pxSave() {
+  const ok = await pxPost("/api/proxy/config", draft);
+  if (ok) { dirty = false; $("#pxDirty").textContent = "Сохранено"; draft = clone(PX.config); renderPxEditor(); }
+  return ok;
+}
+
+async function pxAction(what, el) {
+  const i = +(el?.dataset.i ?? -1);
+  switch (what) {
+    case "add-def": draft.default.push({ id: firstId(), proto: "auto" }); markDirty(); return renderPxEditor();
+    case "del-def": draft.default.splice(i, 1); markDirty(); return renderPxEditor();
+    case "add-rule": draft.rules.push({ pattern: "", action: "forward", upstream: [{ id: firstId(), proto: "auto" }] }); markDirty(); return renderPxEditor();
+    case "del-rule": draft.rules.splice(i, 1); markDirty(); return renderPxEditor();
+    case "best": {
+      const ids = (S?.recos || []).slice(0, 2).map(c => c.id);
+      if (!ids.length) return toast("Сначала запустите тест на вкладке «Результаты»");
+      draft.default = ids.map(id => ({ id, proto: "auto" })); markDirty(); return renderPxEditor();
+    }
+    case "preset-ru": {
+      const ru = (S?.results || []).find(r => r.id === "77.88.8.8");
+      if (!ru) return toast("Яндекс.DNS нет в списке серверов");
+      for (const p of ["ru", "su", "xn--p1ai"]) if (!draft.rules.some(r => r.pattern === p)) draft.rules.push({ pattern: p, action: "forward", upstream: [{ id: ru.id, proto: "udp" }] });
+      if (!draft.default.length) { const ids = (S?.recos || []).slice(0, 2).map(c => c.id); draft.default = ids.map(id => ({ id, proto: "auto" })); }
+      markDirty(); renderPxEditor(); return toast("Добавлены правила для .ru, .su и .рф; проверьте и сохраните");
+    }
+    case "save": return pxSave();
+    case "toggle":
+      if (PX?.running) {
+        if (PX.system && !confirm("Системный DNS указывает на прокси. После остановки запросы пойдут на запасной DNS без ваших правил. Остановить?")) return;
+        return pxPost("/api/proxy/stop");
+      }
+      if (dirty && !(await pxSave())) return;
+      return pxPost("/api/proxy/start");
+    case "system":
+      if (PX?.system) { if (!confirm("Вернуть прежние настройки DNS? Windows запросит права администратора.")) return; toast("Подтвердите запрос Windows (UAC)…"); if (await pxPost("/api/proxy/system", { enable: false })) toast("DNS возвращён"); return tick(); }
+      if (!confirm(`Сделать прокси системным DNS?\n\nWindows получит адреса 127.0.0.1 (прокси) и запасной ${PX?.fallback || "—"}. Windows запросит права администратора.\nЕсли прокси остановится или программа закроется, интернет продолжит работать через запасной DNS, но без ваших правил. Прежние настройки можно вернуть кнопкой «Вернуть прежний DNS».`)) return;
+      toast("Подтвердите запрос Windows (UAC)…");
+      if (await pxPost("/api/proxy/system", { enable: true })) toast("Системный DNS изменён");
+      return tick();
+  }
+}
+
+const rulesView = $("#v-rules");
+rulesView.addEventListener("change", e => {
+  const t = e.target;
+  if (t.id === "pxCache" || t.id === "pxAuto") { draft.cache = $("#pxCache").checked; draft.autoStart = $("#pxAuto").checked; return markDirty(); }
+  const k = t.dataset.k; if (!k) return;
+  const i = +t.dataset.i, f = t.dataset.f;
+  if (k === "def") draft.default[i][f] = t.value;
+  else {
+    const r = draft.rules[i];
+    if (f === "pattern") r.pattern = t.value;
+    else if (f === "action") { r.action = t.value; if (r.action === "forward" && !(r.upstream || []).length) r.upstream = [{ id: firstId(), proto: "auto" }]; markDirty(); return renderPxEditor(); }
+    else { r.upstream = r.upstream && r.upstream.length ? r.upstream : [{ id: firstId(), proto: "auto" }]; r.upstream[0][f] = t.value; }
+  }
+  markDirty();
+});
+rulesView.addEventListener("input", e => { const t = e.target; if (t.dataset.k === "rule" && t.dataset.f === "pattern") { draft.rules[+t.dataset.i].pattern = t.value; markDirty(); } });
 
 let timer;
 async function tick() {
@@ -365,6 +487,7 @@ async function tick() {
       return;
     }
     render();
+    if (view === "rules") fetchPx();
   } catch { }
   timer = setTimeout(tick, S?.status === "running" ? 600 : 1500);
 }

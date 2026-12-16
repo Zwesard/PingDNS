@@ -25,6 +25,7 @@
     <nav class="tabs" aria-label="Разделы">
       <button data-view="results" class="on"><i data-i="gauge"></i>Результаты</button>
       <button data-view="reco"><i data-i="shield"></i>Рекомендации</button>
+      <button data-view="rules"><i data-i="route"></i>Правила <span id="pxDot" class="badge ok" hidden>●</span></button>
       <button data-view="diag"><i data-i="logs"></i>Диагностика <span id="warnBadge" class="badge danger" hidden></span></button>
       <button data-view="settings"><i data-i="gear"></i>Настройки</button>
     </nav>
@@ -82,6 +83,29 @@
         <li><b>Дополнительно:</b> DNSSEC (флаг AD), сравнение ответов по заблокированным в РФ сайтам, DoT/DoH из вашей сети.</li>
       </ul>
     </div>
+  </section>
+
+  <!-- Правила DNS-прокси -->
+  <section id="v-rules" class="view" hidden>
+    <div class="card pad">
+      <div class="row2"><div><h2 style="margin:0">Локальный DNS-прокси</h2><div id="pxStatus" class="muted">—</div></div>
+        <div class="btns"><button id="pxToggle" class="btn primary" data-px="toggle">Запустить</button><button id="pxSys" class="btn" data-px="system">Сделать системным DNS</button></div></div>
+      <div id="pxStats" class="stats"></div>
+      <div class="checks"><label class="check"><input id="pxCache" type="checkbox"> Кэшировать ответы</label><label class="check"><input id="pxAuto" type="checkbox"> Запускать вместе с программой</label></div>
+      <p class="muted" id="pxHint">Прокси принимает DNS-запросы на этом компьютере (127.0.0.1:53) и для каждого домена выбирает сервер по вашим правилам. Правила по программам невозможны: DNS-запрос не содержит сведений о программе-отправителе.</p>
+    </div>
+    <div class="card pad">
+      <div class="row2"><h2 style="margin:0">Основные серверы</h2><div class="btns"><button class="btn" data-px="best">Взять лучшие из теста</button><button class="btn" data-px="add-def">+ Сервер</button></div></div>
+      <div class="muted" style="margin:4px 0 8px">Для всех доменов без своего правила. Если первый не отвечает — используется следующий.</div>
+      <div id="pxDef"></div>
+    </div>
+    <div class="card pad">
+      <div class="row2"><h2 style="margin:0">Правила по доменам</h2><div class="btns"><button class="btn" data-px="preset-ru">Пример для России</button><button class="btn" data-px="add-rule">+ Правило</button></div></div>
+      <div class="muted" style="margin:4px 0 8px">Домен действует на себя и все поддомены (<code>ru</code>, <code>example.com</code>); побеждает самое точное правило. Для кириллических зон пишите punycode: <code>xn--p1ai</code> вместо «рф».</div>
+      <div id="pxRules"></div>
+      <div class="savebar"><button id="pxSave" class="btn primary" data-px="save">Сохранить правила</button><span id="pxDirty" class="muted"></span></div>
+    </div>
+    <div class="card pad"><h2>Журнал запросов</h2><div class="tablewrap"><table style="min-width:760px"><thead><tr><th>Время</th><th>Домен</th><th>Тип</th><th>Правило</th><th>Сервер</th><th class="r">мс</th><th>Итог</th></tr></thead><tbody id="pxLog"></tbody></table></div></div>
   </section>
 
   <!-- Диагностика -->
