@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"net"
 	"strings"
 	"sync/atomic"
@@ -292,5 +293,16 @@ func TestFinishUDPTruncates(t *testing.T) {
 	}
 	if r := reply(pkt, q, 3); binary.BigEndian.Uint16(r[2:])&0xF != 3 || r[0] != pkt[0] || r[1] != pkt[1] {
 		t.Fatal("NXDOMAIN построен неверно")
+	}
+}
+
+// В JSON списки всегда массивы ([]), а не null — иначе интерфейс падает на пустом журнале.
+func TestProxyStateEmptyListsAreArrays(t *testing.T) {
+	p := newProxy(func(string) (Server, *Result, bool) { return Server{}, nil, false })
+	b, _ := json.Marshal(p.State())
+	for _, bad := range []string{`"log":null`, `"default":null`, `"rules":null`} {
+		if strings.Contains(string(b), bad) {
+			t.Fatalf("в состоянии %s: %s", bad, b)
+		}
 	}
 }

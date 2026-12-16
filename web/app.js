@@ -393,14 +393,15 @@ function renderPxLive() {
   $("#pxStats").innerHTML = c("Запросов", st.total) + c("Из кэша", `${st.cached} (${pct}%)`) + c("Заблокировано", st.blocked) + c("Ошибок", st.errors) + c("Средний ответ", fmt(st.avgMs) + " мс");
   $("#pxHint").textContent = "Прокси принимает DNS-запросы на этом компьютере (127.0.0.1:53) и для каждого домена выбирает сервер по вашим правилам." + (PX.fallback ? ` Системным DNS будут 127.0.0.1 и запасной ${PX.fallback}: если прокси остановится, интернет продолжит работать (но без правил).` : "") + " Правила по программам невозможны: DNS-запрос не содержит сведений о программе-отправителе.";
   const cls = { ok: "ok", cache: "ok", block: "warn", error: "danger" }, lbl = { ok: "ответ", cache: "кэш", block: "блок", error: "ошибка" };
-  $("#pxLog").innerHTML = PX.log.length ? PX.log.map(e => `<tr><td class="muted">${esc(e.t)}</td><td class="mono">${esc(e.name)}</td><td>${esc(e.type)}</td><td>${esc(e.rule)}</td><td class="mono muted">${esc(e.up)}</td><td class="r ms">${fmt(e.ms)}</td><td><span class="badge ${cls[e.status]}">${lbl[e.status]}</span></td></tr>`).join("")
+  const plog = PX.log || [];
+  $("#pxLog").innerHTML = plog.length ? plog.map(e => `<tr><td class="muted">${esc(e.t)}</td><td class="mono">${esc(e.name)}</td><td>${esc(e.type)}</td><td>${esc(e.rule)}</td><td class="mono muted">${esc(e.up)}</td><td class="r ms">${fmt(e.ms)}</td><td><span class="badge ${cls[e.status]}">${lbl[e.status]}</span></td></tr>`).join("")
     : '<tr><td colspan="7" class="empty">Запросов пока не было</td></tr>';
 }
 
 async function fetchPx() {
   try {
     PX = await api("/api/proxy");
-    if (!draft || !dirty) { draft = clone(PX.config); renderPxEditor(); }
+    if (!draft || !dirty) { draft = clone(PX.config); draft.default = draft.default || []; draft.rules = draft.rules || []; renderPxEditor(); }
     renderPxLive();
   } catch { }
 }
@@ -411,7 +412,7 @@ async function pxPost(path, body) {
 }
 async function pxSave() {
   const ok = await pxPost("/api/proxy/config", draft);
-  if (ok) { dirty = false; $("#pxDirty").textContent = "Сохранено"; draft = clone(PX.config); renderPxEditor(); }
+  if (ok) { dirty = false; $("#pxDirty").textContent = "Сохранено"; draft = clone(PX.config); draft.default = draft.default || []; draft.rules = draft.rules || []; renderPxEditor(); }
   return ok;
 }
 

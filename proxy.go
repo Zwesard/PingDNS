@@ -848,7 +848,7 @@ type ProxyState struct {
 func (p *Proxy) State() ProxyState {
 	run, listen := p.Running()
 	p.mu.Lock()
-	logs := append([]ProxyLog(nil), p.logs...)
+	logs := append([]ProxyLog{}, p.logs...) // не nil: в JSON должен быть [], а не null
 	cfg := p.cfg
 	p.mu.Unlock()
 	for i, j := 0, len(logs)-1; i < j; i, j = i+1, j-1 { // свежие сверху
