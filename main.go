@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-var Version = "2.2.4"
+var Version = "2.2.5"
 
 //go:embed web
 var webFS embed.FS
@@ -50,6 +50,7 @@ type App struct {
 	ln      net.Listener
 	port    int
 	token   string
+	proxy   *Proxy
 
 	lastSeen   atomic.Int64
 	byeAt      atomic.Int64
@@ -214,6 +215,7 @@ type State struct {
 	Opts    Options    `json:"opts"`
 	Applied *Applied   `json:"applied"`
 	OS      string     `json:"os"`
+	ProxyOn bool       `json:"proxyOn"`
 	Update  UpdateInfo `json:"update"`
 }
 
@@ -237,6 +239,7 @@ func (a *App) state() State {
 		}
 	}
 	st.Results = rs
+	st.ProxyOn, _ = a.proxy.Running()
 	st.Update.Current = Version
 	if st.Log == nil {
 		st.Log = []LogEntry{}
@@ -429,6 +432,7 @@ func (a *App) routes(addr, token string) http.Handler {
 			w.WriteHeader(http.StatusAccepted)
 		}
 	})
+	a.proxyRoutes(api)
 	api("/api/bye", func(w http.ResponseWriter, r *http.Request) { a.byeAt.Store(time.Now().UnixNano()) })
 	api("/api/quit", func(w http.ResponseWriter, r *http.Request) {
 		go func() { time.Sleep(200 * time.Millisecond); os.Exit(0) }()
@@ -524,9 +528,16 @@ func main() {
 	}
 	app := &App{status: "idle", applied: loadApplied(), ln: ln, token: token, port: ln.Addr().(*net.TCPAddr).Port}
 	app.upd.Current = Version
+	app.proxy = newProxy(app.lookupServer)
 	app.reset(buildList(nil))
 	app.logf("info", "PingDNS %s запущен", Version)
 	go cleanupOld()
+	app.proxy.SetConfig(loadProxyConfig())
+	if c := app.proxy.Config(); c.AutoStart && len(c.Default) > 0 {
+		if err := app.startProxy(); err != nil {
+			app.logf("warn", "Автозапуск DNS-прокси не удался: %v", err)
+		}
+	}
 	go app.watchdog(*noBrowser && !*handoff)
 	url := "http://" + addr + "/"
 	switch {

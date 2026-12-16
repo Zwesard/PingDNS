@@ -14,6 +14,8 @@ type Server struct {
 	DoH      string   `json:"doh"`  // URL для DNS-over-HTTPS
 	Tags     []string `json:"tags"` // ads, malware, family, geo, ru
 	Port     int      `json:"port"`
+	DoTPort  int      `json:"dotPort,omitempty"`
+	DoHPort  int      `json:"dohPort,omitempty"`
 	System   bool     `json:"system,omitempty"`
 	Custom   bool     `json:"custom,omitempty"`
 }
