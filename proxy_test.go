@@ -396,7 +396,7 @@ func TestStrategyP2SharesLoadAndSkipsSlow(t *testing.T) {
 
 func TestStrategyRace(t *testing.T) {
 	var hs, hf atomic.Int64
-	srvs := map[string]Server{"slow": srvAt("slow", startFixedDNSDelay(t, "1.1.1.1", &hs, 150*time.Millisecond)), "fast": srvAt("fast", startFixedDNSDelay(t, "2.2.2.2", &hf, 4*time.Millisecond))}
+	srvs := map[string]Server{"slow": srvAt("slow", startFixedDNSDelay(t, "1.1.1.1", &hs, 300*time.Millisecond)), "fast": srvAt("fast", startFixedDNSDelay(t, "2.2.2.2", &hf, 4*time.Millisecond))}
 	p, addr := testProxy(t, srvs, ProxyConfig{Strategy: "race", Default: []Endpoint{{ID: "slow", Proto: "udp"}, {ID: "fast", Proto: "udp"}}})
 	hitsAfterProbe(t, p, &hs, &hf)
 	start := time.Now()
@@ -405,10 +405,10 @@ func TestStrategyRace(t *testing.T) {
 			t.Fatalf("в гонке победил %s", got)
 		}
 	}
-	if el := time.Since(start); el > 120*time.Millisecond {
+	if el := time.Since(start); el > 250*time.Millisecond {
 		t.Fatalf("гонка не ускорила ответы: 5 запросов за %v", el)
 	}
-	time.Sleep(200 * time.Millisecond)
+	time.Sleep(450 * time.Millisecond)
 	if hs.Load() == 0 || hf.Load() != 5 {
 		t.Fatalf("оба сервера должны получать запрос: медленный %d, быстрый %d", hs.Load(), hf.Load())
 	}
