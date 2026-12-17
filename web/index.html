@@ -98,6 +98,22 @@
       <div class="row2"><h2 style="margin:0">Основные серверы</h2><div class="btns"><button class="btn" data-px="best">Взять лучшие из теста</button><button class="btn" data-px="add-def">+ Сервер</button></div></div>
       <div class="muted" style="margin:4px 0 8px">Для всех доменов без своего правила. Если первый не отвечает — используется следующий.</div>
       <div id="pxDef"></div>
+      <div class="strat"><label>Как выбирать, если серверов несколько:
+        <select id="pxStrategy" class="input"><option value="order">По порядку</option><option value="fastest">Самый быстрый</option><option value="p2">Случайный из двух быстрейших</option><option value="race">Гонка двух быстрейших</option></select></label>
+        <div id="pxStratHint" class="muted"></div></div>
+      <div id="pxServers"></div>
+    </div>
+    <div class="card pad">
+      <div class="row2"><h2 style="margin:0">Списки блокировки</h2><div class="btns"><select id="pxCatalog" class="input"></select><button class="btn" data-px="add-catalog">+ Из каталога</button><button class="btn" data-px="add-own">+ Свой список</button><button class="btn" data-px="lists-update">Обновить списки</button></div></div>
+      <div class="muted" style="margin:4px 0 8px">Список блокирует домен и все его поддомены. Правила по доменам (ниже) и исключения сильнее списков. Списки скачиваются с адресов, которые вы выбрали; PingDNS за их содержимое не отвечает.</div>
+      <div id="pxLists"></div>
+      <div class="grid2" style="margin-top:12px"><label class="field" style="margin:0">Чем отвечать на заблокированное
+        <select id="pxBlockMode" class="input" style="width:auto"><option value="nxdomain">«Нет такого домена»</option><option value="null">Пустой адрес 0.0.0.0</option></select></label>
+        <label class="check" style="margin:0"><input id="pxListsAuto" type="checkbox"> Обновлять списки раз в неделю</label></div>
+      <div class="muted" style="margin:6px 0 0">«Пустой адрес» — приложение сразу получает отказ и не ждёт; «нет такого домена» — стандартный ответ.</div>
+      <h2 style="margin:16px 0 6px">Исключения</h2>
+      <div class="muted" style="margin-bottom:6px">Эти домены списки не блокируют, по одному в строке. Всегда разрешены: github.com, githubusercontent.com, msftconnecttest.com, msftncsi.com (на них держатся проверка связи Windows и обновления).</div>
+      <textarea id="pxAllow" class="input" rows="3" placeholder="example.com" spellcheck="false"></textarea>
     </div>
     <div class="card pad">
       <div class="row2"><h2 style="margin:0">Правила по доменам</h2><div class="btns"><button class="btn" data-px="preset-ru">Пример для России</button><button class="btn" data-px="add-rule">+ Правило</button></div></div>

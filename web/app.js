@@ -364,11 +364,25 @@ const protoOpts = p => PROTOS.map(([v, l]) => `<option value="${v}"${v === p ? "
 const serverOpts = sel => (S?.results || []).map(r => `<option value="${esc(r.id)}"${r.id === sel ? " selected" : ""}>${esc(r.name)} · ${esc(r.id)}</option>`).join("");
 const firstId = () => S?.recos?.[0]?.id || S?.results?.[0]?.id || "";
 const clone = o => JSON.parse(JSON.stringify(o));
+const normDraft = d => { d.default = d.default || []; d.rules = d.rules || []; d.lists = d.lists || []; d.allow = d.allow || []; d.strategy = d.strategy || "order"; d.blockMode = d.blockMode || "nxdomain"; return d; };
+let CAT = null;
+const STRAT_HINTS = {
+  order: "Запрос идёт на первый сервер; если он не отвечает — на следующий.",
+  fastest: "Запрос идёт на самый быстрый сервер по замерам; медленные и упавшие — только как запасные.",
+  p2: "Запрос идёт на случайный из двух самых быстрых: нагрузка делится, медленные серверы не используются.",
+  race: "Запрос уходит двум самым быстрым серверам сразу, берётся тот, кто ответил первым (трафика вдвое больше)."
+};
+const fmtCount = n => n >= 1000 ? Math.round(n / 1000) + " тыс." : String(n);
+const ago = ts => { if (!ts) return ""; const d = Math.floor((Date.now() / 1000 - ts) / 86400); return d <= 0 ? "сегодня" : d === 1 ? "вчера" : d + " дн. назад"; };
 function markDirty() { dirty = true; $("#pxDirty").textContent = "Есть несохранённые изменения"; }
 
 function renderPxEditor() {
   if (!draft) return;
   $("#pxCache").checked = !!draft.cache; $("#pxAuto").checked = !!draft.autoStart;
+  $("#pxStrategy").value = draft.strategy; $("#pxStratHint").textContent = STRAT_HINTS[draft.strategy] || "";
+  $("#pxBlockMode").value = draft.blockMode; $("#pxListsAuto").checked = !!draft.listsAuto;
+  if (document.activeElement !== $("#pxAllow")) $("#pxAllow").value = draft.allow.join("\n");
+  renderPxLists();
   $("#pxDef").innerHTML = draft.default.length ? draft.default.map((e, i) => `<div class="def-row"><span class="n muted">${i + 1}</span>
     <select class="input" data-k="def" data-i="${i}" data-f="id">${serverOpts(e.id)}</select><select class="input" data-k="def" data-i="${i}" data-f="proto">${protoOpts(e.proto)}</select>
     <button class="xbtn" data-px="del-def" data-i="${i}" title="Убрать">${svg("x")}</button></div>`).join("")
@@ -382,6 +396,43 @@ function renderPxEditor() {
   }).join("") : '<div class="muted">Правил нет: все домены идут на основные серверы.</div>';
 }
 
+function renderPxLists() {
+  $("#pxLists").innerHTML = draft.lists.length ? draft.lists.map((l, i) => {
+    const up = (l.upstream && l.upstream[0]) || { id: firstId(), proto: "auto" };
+    const own = !l.url;
+    return `<div class="list-row">
+      <input type="checkbox" data-k="list" data-i="${i}" data-f="enabled" ${l.enabled ? "checked" : ""} title="Включить">
+      <div><b>${esc(l.name)}</b><div class="muted" data-ls="${esc(l.id)}">—</div></div>
+      <select class="input" data-k="list" data-i="${i}" data-f="action"><option value="block"${l.action === "block" ? " selected" : ""}>Блокировать</option><option value="forward"${l.action === "forward" ? " selected" : ""}>Отправлять на сервер</option></select>
+      <span class="muted" data-lb="${esc(l.id)}"></span>
+      <button class="xbtn" data-px="del-list" data-i="${i}" title="Удалить список">${svg("x")}</button>
+      ${l.action === "forward" ? `<div class="list-sub"><select class="input" data-k="list" data-i="${i}" data-f="id">${serverOpts(up.id)}</select><select class="input" data-k="list" data-i="${i}" data-f="proto">${protoOpts(up.proto)}</select></div>` : ""}
+      ${own ? `<textarea class="input list-text" rows="3" data-k="list" data-i="${i}" data-f="text" placeholder="Домены по одному в строке (можно «*.example.com» или «0.0.0.0 example.com»)" spellcheck="false">${esc(l.text || "")}</textarea>` : `<div class="muted list-text" style="font-size:11px;word-break:break-all">${esc(l.url)}</div>`}
+    </div>`;
+  }).join("") : '<div class="muted">Списков нет. Выберите список в каталоге и нажмите «+ Из каталога».</div>';
+  if (CAT && !$("#pxCatalog").options.length) {
+    let h = "", cat = "";
+    for (const c of CAT) { if (c.category !== cat) { if (cat) h += "</optgroup>"; h += `<optgroup label="${esc(c.category)}">`; cat = c.category; } h += `<option value="${esc(c.id)}">${esc(c.name)} (≈${fmtCount(c.approx)})</option>`; }
+    $("#pxCatalog").innerHTML = h + "</optgroup>";
+  }
+  renderPxListStatus();
+}
+
+function renderPxListStatus() {
+  if (!PX) return;
+  for (const s of PX.lists || []) {
+    const el = document.querySelector(`[data-ls="${CSS.escape(s.id)}"]`); if (!el) continue;
+    const txt = { loading: "загружается…", error: "ошибка: " + (s.err || ""), empty: "не загружен — нажмите «Обновить списки»", off: "выключен", ok: `${fmtCount(s.count)} доменов${s.updated ? " · обновлён " + ago(s.updated) : ""}` }[s.status] || "";
+    el.textContent = txt; el.style.color = s.status === "error" ? "var(--bad)" : s.status === "ok" ? "" : s.status === "empty" ? "var(--warn)" : "";
+    const b = document.querySelector(`[data-lb="${CSS.escape(s.id)}"]`); if (b) b.textContent = s.blocked ? `сработал ${s.blocked}` : "";
+  }
+}
+
+function renderPxServers() {
+  const sv = (PX && PX.servers) || [];
+  $("#pxServers").innerHTML = sv.length ? `<div class="srv-row head"><span>Скорость серверов</span><span class="r">ответ, мс</span><span class="r">запросов</span><span>состояние</span></div>` + sv.map(s => `<div class="srv-row"><span class="mono">${esc(s.label)}</span><span class="r ms">${s.n ? fmt(s.ms) : s.ms ? "≈" + fmt(s.ms) : "—"}</span><span class="r">${s.queries}</span><span>${s.down ? '<span class="badge danger">не отвечает — отодвинут</span>' : s.n ? '<span class="badge ok">работает</span>' : '<span class="badge muted">не измерен</span>'}</span></div>`).join("") : "";
+}
+
 function renderPxLive() {
   if (!PX) return;
   const run = PX.running, st = PX.stats;
@@ -393,6 +444,7 @@ function renderPxLive() {
   $("#pxStats").innerHTML = c("Запросов", st.total) + c("Из кэша", `${st.cached} (${pct}%)`) + c("Заблокировано", st.blocked) + c("Ошибок", st.errors) + c("Средний ответ", fmt(st.avgMs) + " мс");
   $("#pxHint").textContent = "Прокси принимает DNS-запросы на этом компьютере (127.0.0.1:53) и для каждого домена выбирает сервер по вашим правилам." + (PX.fallback ? ` Системным DNS будут 127.0.0.1 и запасной ${PX.fallback}: если прокси остановится, интернет продолжит работать (но без правил).` : "") + " Правила по программам невозможны: DNS-запрос не содержит сведений о программе-отправителе.";
   const cls = { ok: "ok", cache: "ok", block: "warn", error: "danger" }, lbl = { ok: "ответ", cache: "кэш", block: "блок", error: "ошибка" };
+  renderPxServers(); renderPxListStatus();
   const plog = PX.log || [];
   $("#pxLog").innerHTML = plog.length ? plog.map(e => `<tr><td class="muted">${esc(e.t)}</td><td class="mono">${esc(e.name)}</td><td>${esc(e.type)}</td><td>${esc(e.rule)}</td><td class="mono muted">${esc(e.up)}</td><td class="r ms">${fmt(e.ms)}</td><td><span class="badge ${cls[e.status]}">${lbl[e.status]}</span></td></tr>`).join("")
     : '<tr><td colspan="7" class="empty">Запросов пока не было</td></tr>';
@@ -400,8 +452,9 @@ function renderPxLive() {
 
 async function fetchPx() {
   try {
+    if (!CAT) CAT = await api("/api/proxy/catalog");
     PX = await api("/api/proxy");
-    if (!draft || !dirty) { draft = clone(PX.config); draft.default = draft.default || []; draft.rules = draft.rules || []; renderPxEditor(); }
+    if (!draft || !dirty) { draft = normDraft(clone(PX.config)); renderPxEditor(); }
     renderPxLive();
   } catch { }
 }
@@ -412,7 +465,10 @@ async function pxPost(path, body) {
 }
 async function pxSave() {
   const ok = await pxPost("/api/proxy/config", draft);
-  if (ok) { dirty = false; $("#pxDirty").textContent = "Сохранено"; draft = clone(PX.config); draft.default = draft.default || []; draft.rules = draft.rules || []; renderPxEditor(); }
+  if (ok) {
+    dirty = false; $("#pxDirty").textContent = "Сохранено"; draft = normDraft(clone(PX.config)); renderPxEditor();
+    if ((PX.lists || []).some(l => l.status === "empty")) pxPost("/api/proxy/lists/update", {}); // новые списки скачиваем сразу
+  }
   return ok;
 }
 
@@ -435,6 +491,20 @@ async function pxAction(what, el) {
       if (!draft.default.length) { const ids = (S?.recos || []).slice(0, 2).map(c => c.id); draft.default = ids.map(id => ({ id, proto: "auto" })); }
       markDirty(); renderPxEditor(); return toast("Добавлены правила для .ru, .su и .рф; проверьте и сохраните");
     }
+    case "add-catalog": {
+      const c = (CAT || []).find(x => x.id === $("#pxCatalog").value); if (!c) return;
+      if (draft.lists.some(l => l.id === c.id)) return toast("Этот список уже добавлен");
+      draft.lists.push({ id: c.id, name: c.name, url: c.url, enabled: true, action: "block" }); markDirty(); return renderPxEditor();
+    }
+    case "add-own": {
+      let n = 1; while (draft.lists.some(l => l.id === "own" + n)) n++;
+      draft.lists.push({ id: "own" + n, name: "Свой список " + n, enabled: true, action: "block", text: "" }); markDirty(); return renderPxEditor();
+    }
+    case "del-list": draft.lists.splice(i, 1); markDirty(); return renderPxEditor();
+    case "lists-update":
+      if (dirty && !(await pxSave())) return;
+      if (await pxPost("/api/proxy/lists/update", {})) toast("Загрузка списков запущена");
+      return;
     case "save": return pxSave();
     case "toggle":
       if (PX?.running) {
@@ -456,8 +526,19 @@ const rulesView = $("#v-rules");
 rulesView.addEventListener("change", e => {
   const t = e.target;
   if (t.id === "pxCache" || t.id === "pxAuto") { draft.cache = $("#pxCache").checked; draft.autoStart = $("#pxAuto").checked; return markDirty(); }
+  if (t.id === "pxStrategy") { draft.strategy = t.value; $("#pxStratHint").textContent = STRAT_HINTS[t.value] || ""; return markDirty(); }
+  if (t.id === "pxBlockMode") { draft.blockMode = t.value; return markDirty(); }
+  if (t.id === "pxListsAuto") { draft.listsAuto = t.checked; return markDirty(); }
   const k = t.dataset.k; if (!k) return;
   const i = +t.dataset.i, f = t.dataset.f;
+  if (k === "list") {
+    const l = draft.lists[i];
+    if (f === "enabled") l.enabled = t.checked;
+    else if (f === "text") l.text = t.value;
+    else if (f === "action") { l.action = t.value; if (l.action === "forward" && !(l.upstream || []).length) l.upstream = [{ id: firstId(), proto: "auto" }]; markDirty(); return renderPxEditor(); }
+    else { l.upstream = l.upstream && l.upstream.length ? l.upstream : [{ id: firstId(), proto: "auto" }]; l.upstream[0][f] = t.value; }
+    return markDirty();
+  }
   if (k === "def") draft.default[i][f] = t.value;
   else {
     const r = draft.rules[i];
@@ -467,7 +548,12 @@ rulesView.addEventListener("change", e => {
   }
   markDirty();
 });
-rulesView.addEventListener("input", e => { const t = e.target; if (t.dataset.k === "rule" && t.dataset.f === "pattern") { draft.rules[+t.dataset.i].pattern = t.value; markDirty(); } });
+rulesView.addEventListener("input", e => {
+  const t = e.target;
+  if (t.dataset.k === "rule" && t.dataset.f === "pattern") { draft.rules[+t.dataset.i].pattern = t.value; markDirty(); }
+  if (t.dataset.k === "list" && t.dataset.f === "text") { draft.lists[+t.dataset.i].text = t.value; markDirty(); }
+  if (t.id === "pxAllow") { draft.allow = t.value.split("\n").map(s => s.trim()).filter(Boolean); markDirty(); }
+});
 
 let timer;
 async function tick() {
