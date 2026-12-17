@@ -33,11 +33,15 @@ type Rule struct {
 }
 
 type ProxyConfig struct {
-	Default   []Endpoint `json:"default"`   // куда идут все остальные запросы (по порядку, при сбое — следующий)
-	Rules     []Rule     `json:"rules"`     // исключения по доменам
-	Cache     bool       `json:"cache"`     // кэшировать ответы
-	AutoStart bool       `json:"autoStart"` // запускать прокси вместе с программой
-	Strategy  string     `json:"strategy"`  // order | fastest | p2 | race — как выбирать из нескольких серверов
+	Default   []Endpoint   `json:"default"`   // куда идут все остальные запросы (по порядку, при сбое — следующий)
+	Rules     []Rule       `json:"rules"`     // исключения по доменам
+	Cache     bool         `json:"cache"`     // кэшировать ответы
+	AutoStart bool         `json:"autoStart"` // запускать прокси вместе с программой
+	Strategy  string       `json:"strategy"`  // order | fastest | p2 | race — как выбирать из нескольких серверов
+	BlockMode string       `json:"blockMode"` // nxdomain | null — чем отвечать на заблокированное
+	Allow     []string     `json:"allow"`     // исключения: эти домены списки не блокируют
+	Lists     []ListSource `json:"lists"`     // списки блокировки
+	ListsAuto bool         `json:"listsAuto"` // обновлять списки раз в неделю
 }
 
 var patRe = regexp.MustCompile(`^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?)*$`)
@@ -90,6 +94,9 @@ func (c *ProxyConfig) normalize() error {
 		return err
 	}
 	seen := map[string]bool{}
+	if err := c.normalizeLists(); err != nil {
+		return err
+	}
 	for i := range c.Rules {
 		r := &c.Rules[i]
 		p, err := normPattern(r.Pattern)
@@ -358,27 +365,31 @@ type ProxyStats struct {
 type Proxy struct {
 	lookup func(id string) (Server, *Result, bool)
 
-	mu      sync.Mutex
-	cfg     ProxyConfig
-	logs    []ProxyLog
-	cache   *respCache
-	dot     map[string]*dotPool
-	doh     map[string]*http.Client
-	pc      net.PacketConn
-	tcp     net.Listener
-	listen  string
-	running bool
-	sem     chan struct{}
-	latMu   sync.Mutex
-	lat     map[string]*latStat
-	stopPr  chan struct{}
+	mu       sync.Mutex
+	cfg      ProxyConfig
+	logs     []ProxyLog
+	cache    *respCache
+	dot      map[string]*dotPool
+	doh      map[string]*http.Client
+	pc       net.PacketConn
+	tcp      net.Listener
+	listen   string
+	running  bool
+	sem      chan struct{}
+	latMu    sync.Mutex
+	lat      map[string]*latStat
+	stopPr   chan struct{}
+	lists    []*loadedList
+	allowSet *domainSet
+	lrt      map[string]*listRuntime
+	logHook  func(level, format string, args ...any)
 
 	total, cached, blocked, errs atomic.Int64
 	sumMicros                    atomic.Int64
 }
 
 func newProxy(lookup func(string) (Server, *Result, bool)) *Proxy {
-	return &Proxy{lookup: lookup, cache: newCache(5000), dot: map[string]*dotPool{}, doh: map[string]*http.Client{}, sem: make(chan struct{}, 512), lat: map[string]*latStat{}}
+	return &Proxy{lookup: lookup, cache: newCache(5000), dot: map[string]*dotPool{}, doh: map[string]*http.Client{}, sem: make(chan struct{}, 512), lat: map[string]*latStat{}, lrt: map[string]*listRuntime{}}
 }
 
 func (p *Proxy) SetConfig(c ProxyConfig) {
@@ -386,7 +397,7 @@ func (p *Proxy) SetConfig(c ProxyConfig) {
 	p.cfg = c
 	run := p.running
 	p.mu.Unlock()
-	p.cache.clear()
+	p.reloadLists()
 	if run {
 		go p.probeAll(false)
 	}
@@ -732,10 +743,18 @@ func (p *Proxy) handle(ctx context.Context, pkt []byte, tcp bool) []byte {
 	if rule != nil {
 		ruleName = rule.Pattern
 		if rule.Action == "block" {
-			logf(ruleName, "—", "block", 3)
-			return finishUDP(reply(pkt, q, 3), q, tcp)
+			logf(ruleName, "—", "block", 0)
+			return finishUDP(blockReply(pkt, q, cfg.BlockMode), q, tcp)
 		}
 		eps = rule.Upstream
+	} else if l := p.listMatch(q.name); l != nil { // правила пользователя сильнее списков; исключения сильнее списков
+		ruleName = "список: " + l.src.Name
+		l.rt.blocked.Add(1)
+		if l.src.Action == "block" {
+			logf(ruleName, "—", "block", 0)
+			return finishUDP(blockReply(pkt, q, cfg.BlockMode), q, tcp)
+		}
+		eps = l.src.Upstream
 	}
 	key := ""
 	if cfg.Cache {
@@ -882,12 +901,13 @@ func (p *Proxy) serveTCP(ln net.Listener) {
 
 // ProxyState — состояние прокси для интерфейса.
 type ProxyState struct {
-	Running bool        `json:"running"`
-	Listen  string      `json:"listen"`
-	Config  ProxyConfig `json:"config"`
-	Stats   ProxyStats  `json:"stats"`
-	Log     []ProxyLog  `json:"log"`
-	Servers []UpStat    `json:"servers"` // скорость серверов, по которым идёт выбор
+	Running bool         `json:"running"`
+	Listen  string       `json:"listen"`
+	Config  ProxyConfig  `json:"config"`
+	Stats   ProxyStats   `json:"stats"`
+	Log     []ProxyLog   `json:"log"`
+	Servers []UpStat     `json:"servers"` // скорость серверов, по которым идёт выбор
+	Lists   []ListStatus `json:"lists"`
 }
 
 func (p *Proxy) State() ProxyState {
@@ -912,5 +932,11 @@ func (p *Proxy) State() ProxyState {
 	if cfg.Rules == nil {
 		cfg.Rules = []Rule{}
 	}
-	return ProxyState{Running: run, Listen: listen, Config: cfg, Stats: st, Log: logs, Servers: p.upStats()}
+	if cfg.Lists == nil {
+		cfg.Lists = []ListSource{}
+	}
+	if cfg.Allow == nil {
+		cfg.Allow = []string{}
+	}
+	return ProxyState{Running: run, Listen: listen, Config: cfg, Stats: st, Log: logs, Servers: p.upStats(), Lists: p.listStatuses()}
 }

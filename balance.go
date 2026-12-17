@@ -225,6 +225,11 @@ func (p *Proxy) knownUpstreams() []upstream {
 	for _, r := range cfg.Rules {
 		add(r.Upstream)
 	}
+	for _, l := range cfg.Lists {
+		if l.Enabled && l.Action == "forward" {
+			add(l.Upstream)
+		}
+	}
 	return out
 }
 
