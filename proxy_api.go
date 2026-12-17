@@ -70,6 +70,11 @@ func (a *App) validateProxyConfig(c *ProxyConfig) error {
 			return err
 		}
 	}
+	for _, l := range c.Lists {
+		if err := check(l.Upstream); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -140,6 +145,19 @@ func (a *App) proxyRoutes(api func(string, http.HandlerFunc)) {
 		a.proxy.SetConfig(c)
 		saveProxyConfig(c)
 		a.logf("info", "Правила DNS-прокси сохранены: основных серверов %d, правил %d", len(c.Default), len(c.Rules))
+		return nil
+	})
+	api("/api/proxy/catalog", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(catalog)
+	})
+	post("/api/proxy/lists/update", func(w http.ResponseWriter, r *http.Request) error {
+		var req struct {
+			IDs []string `json:"ids"`
+		}
+		json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&req)
+		a.proxy.UpdateLists(req.IDs)
+		a.logf("info", "Обновление списков блокировки запущено")
 		return nil
 	})
 	post("/api/proxy/start", func(w http.ResponseWriter, r *http.Request) error {

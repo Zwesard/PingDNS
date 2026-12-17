@@ -532,7 +532,11 @@ func main() {
 	app.reset(buildList(nil))
 	app.logf("info", "PingDNS %s запущен", Version)
 	go cleanupOld()
+	app.proxy.logHook = app.logf
 	app.proxy.SetConfig(loadProxyConfig())
+	if c := app.proxy.Config(); c.ListsAuto && app.proxy.listsStale() { // раз в неделю освежаем списки
+		go func() { time.Sleep(5 * time.Second); app.proxy.UpdateLists(nil) }()
+	}
 	if c := app.proxy.Config(); c.AutoStart && len(c.Default) > 0 {
 		if err := app.startProxy(); err != nil {
 			app.logf("warn", "Автозапуск DNS-прокси не удался: %v", err)
