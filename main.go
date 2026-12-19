@@ -51,6 +51,7 @@ type App struct {
 	port    int
 	token   string
 	proxy   *Proxy
+	diag    diagRun
 
 	lastSeen   atomic.Int64
 	byeAt      atomic.Int64

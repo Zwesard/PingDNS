@@ -244,11 +244,16 @@ func mockReplyOpts(q []byte, hijack, spoof bool) []byte {
 
 // selfSigned выпускает самоподписанный сертификат для dns.test и возвращает его и пул доверия.
 func selfSigned(t *testing.T) (tls.Certificate, *x509.Certificate, *x509.CertPool) {
+	return selfSignedFor(t, "dns.test")
+}
+
+// selfSignedFor — то же для произвольных имён.
+func selfSignedFor(t *testing.T, names ...string) (tls.Certificate, *x509.Certificate, *x509.CertPool) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "dns.test"}, DNSNames: []string{"dns.test"},
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: names[0]}, DNSNames: names,
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true, IsCA: true}
 	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
