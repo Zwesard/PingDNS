@@ -124,9 +124,9 @@ func intersect(a, b []string) bool {
 
 func bogonAny(ips []string) bool { return anyBogon(ips) }
 
-func (d *Diag) check(ctx context.Context, domain string) DiagResult {
+func (d *Diag) check(ctx context.Context, domain string) (r DiagResult) {
 	t0 := time.Now()
-	r := DiagResult{Domain: domain, Status: "done", TCP: "—", TLS: "—", TLSBenign: "—", SysIPs: []string{}, RefIPs: []string{}}
+	r = DiagResult{Domain: domain, Status: "done", TCP: "—", TLS: "—", TLSBenign: "—", SysIPs: []string{}, RefIPs: []string{}}
 	defer func() { r.Ms = float64(time.Since(t0).Microseconds()) / 1000 }()
 
 	if ips, err := d.SysLookup(ctx, domain); err != nil {

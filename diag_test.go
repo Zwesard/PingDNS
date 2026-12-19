@@ -223,3 +223,16 @@ func TestRunDiagFlow(t *testing.T) {
 		}
 	}
 }
+
+func TestDiagMeasuresTime(t *testing.T) {
+	d := &Diag{Port: "443", Benign: "example.com",
+		SysLookup: func(context.Context, string) ([]string, error) {
+			time.Sleep(20 * time.Millisecond)
+			return nil, errors.New("x")
+		},
+		RefLookup: func(context.Context, string) ([]string, string, error) { return nil, "", errors.New("x") },
+	}
+	if r := d.check(context.Background(), "a.test"); r.Ms < 15 {
+		t.Fatalf("время проверки не записано: %v мс", r.Ms)
+	}
+}
