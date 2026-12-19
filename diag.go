@@ -199,7 +199,7 @@ func (d *Diag) check(ctx context.Context, domain string) DiagResult {
 		if sysBad || sysDiffers {
 			r.Detail += " Кроме того, DNS вашей сети отдаёт чужой ответ."
 		}
-	case tlsOK && (sysPathOK || !haveRef):
+	case tlsOK && sysPathOK:
 		r.Verdict, r.Detail = "ok", "Открывается."
 	case tlsOK:
 		r.Verdict = "dns"
