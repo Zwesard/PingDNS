@@ -299,7 +299,7 @@ function setView(v) {
   view = v;
   $$(".tabs button").forEach(b => b.classList.toggle("on", b.dataset.view === v));
   $$(".view").forEach(s => s.hidden = s.id !== "v-" + v);
-  if (S) render(); if (v === "reco" && S) renderReco(); if (v === "rules") fetchPx();
+  if (S) render(); if (v === "reco" && S) renderReco(); if (v === "rules") fetchPx(); if (v === "blocks") { fetchBk(); renderBkSrv(); }
 }
 document.addEventListener("click", e => {
   const t = e.target;
@@ -555,6 +555,110 @@ rulesView.addEventListener("input", e => {
   if (t.id === "pxAllow") { draft.allow = t.value.split("\n").map(s => s.trim()).filter(Boolean); markDirty(); }
 });
 
+/* ---- Блокировки ---- */
+const BK_PRESET = "youtube.com\ninstagram.com\nfacebook.com\nx.com\nlinkedin.com\ndiscord.com\nrutracker.org\nmeduza.io\ntorproject.org\nsignal.org\nt.me\nwhatsapp.com";
+const BK_V = {
+  ok: ["ok", "Открывается", "Всё в порядке."],
+  dns: ["warn", "Подмена DNS", "Включите шифрованный DNS (DoH/DoT): прокси на вкладке «Правила» или роутер."],
+  sni: ["danger", "Блокировка по SNI", "DNS не поможет: фильтр режет соединение по имени сайта. Нужен обход DPI или VPN."],
+  ip: ["danger", "Нет связи с адресом", "DNS не поможет: адрес заблокирован или сайт не работает. Нужен VPN или прокси."],
+  tls: ["danger", "TLS обрывается", "DNS не поможет: соединение рвётся даже без имени сайта (фильтр или сбой)."],
+  cert: ["danger", "Чужой сертификат", "Возможен перехват соединения. Проверьте дату и время на компьютере."],
+  noref: ["warn", "Не определить", "Шифрованный DNS до эталонных серверов не проходит: различить подмену и блокировку нельзя."],
+  down: ["warn", "Не определить", "Нет ответа от DNS и от эталона."]
+};
+let BK = null, bkTimer = null, bkOut = "", bkSrvKey = "";
+try { $("#bkSites").value = localStorage.getItem("pingdns.sites") || BK_PRESET; } catch { $("#bkSites").value = BK_PRESET; }
+function bkSites() { return $("#bkSites").value.split(/[\n,; ]+/).map(s => s.trim()).filter(Boolean); }
+function renderBk() {
+  if (!BK) return;
+  const rs = BK.results || [], run = BK.running;
+  $("#bkRun").disabled = run;
+  $("#bkRun span").textContent = run ? "Проверяю…" : "Проверить";
+  $("#bkState").textContent = BK.total ? (run ? `${BK.done} из ${BK.total}` : "Готово") + (BK.refInfo ? ` · эталон: ${BK.refInfo}` : "") : "";
+  $("#bkBar").style.width = BK.total ? Math.round(100 * BK.done / BK.total) + "%" : "0";
+  $("#bkTable").hidden = !rs.length;
+  $("#bkRows").innerHTML = rs.map(r => {
+    if (r.status !== "done") return `<tr><td><b>${esc(r.domain)}</b></td><td colspan="4" class="muted">${r.status === "pending" ? "ожидает" : "проверяю…"}</td></tr>`;
+    const v = BK_V[r.verdict] || ["", r.verdict, ""];
+    const sys = (r.sysIps || []).slice(0, 2).join(", ") || r.sysErr || "нет ответа";
+    const ref = (r.refIps || []).slice(0, 2).join(", ") || "—";
+    const benign = r.tlsBenign && r.tlsBenign !== "—" ? `<div class="muted">с другим именем: ${esc(r.tlsBenign)}</div>` : "";
+    return `<tr><td><b>${esc(r.domain)}</b></td><td class="mono">${esc(sys)} → ${esc(ref)}</td><td class="mono">${esc(r.tcp)} / ${esc(r.tls)}${benign}</td><td><span class="badge ${v[0]}">${esc(v[1])}</span></td><td class="muted" title="${esc(r.detail)}">${esc(v[2])}</td></tr>`;
+  }).join("");
+  const done = rs.filter(r => r.status === "done");
+  const cnt = f => done.filter(r => f(r.verdict)).length;
+  const ok = cnt(v => v === "ok"), fix = cnt(v => v === "dns"), hard = cnt(v => v === "sni" || v === "ip" || v === "tls" || v === "cert"), unk = cnt(v => v === "noref" || v === "down");
+  const box = $("#bkSummary");
+  box.hidden = !done.length || run;
+  if (!box.hidden) {
+    box.className = "card dpi" + (hard || unk ? " warn" : "");
+    box.innerHTML = `<h3>Открывается: ${ok} из ${done.length}</h3><div class="muted">` +
+      [fix ? `Лечится шифрованным DNS: <b>${fix}</b>.` : "", hard ? `Смена DNS не поможет (блокировка по IP, SNI или TLS): <b>${hard}</b>. Для них нужен VPN или обход DPI.` : "", unk ? `Не удалось определить: <b>${unk}</b>.` : "", !fix && !hard && !unk ? "Блокировок не обнаружено." : ""].filter(Boolean).join(" ") + "</div>";
+  }
+  const bad = fix + hard;
+  $("#bkBadge").hidden = !bad || run; $("#bkBadge").textContent = bad;
+}
+async function fetchBk() {
+  try { BK = await api("/api/diag"); renderBk(); } catch { }
+  clearTimeout(bkTimer);
+  if (BK && BK.running) bkTimer = setTimeout(fetchBk, 600);
+}
+function bkCandidates() {
+  return (S?.results || []).filter(r => r.status === "done" && ((r.dotRes && r.dotRes.ok) || (r.dohRes && r.dohRes.ok))).sort((a, b) => (a.rank || 999) - (b.rank || 999)).slice(0, 6);
+}
+function renderBkSrv() {
+  const c = bkCandidates(), key = c.map(r => r.id).join();
+  if (key === bkSrvKey) return;
+  bkSrvKey = key;
+  $("#bkSrv").innerHTML = c.length ? c.map((r, i) => `<label class="check" style="margin:4px 0"><input type="checkbox" data-bksrv="${esc(r.id)}" ${i < 3 ? "checked" : ""}> <b>${esc(r.name)}</b> <span class="muted">${r.dotRes && r.dotRes.ok ? "DoT " : ""}${r.dohRes && r.dohRes.ok ? "DoH" : ""}</span></label>`).join("") + `<div class="muted">Роутер принимает до 8 записей. Показаны серверы, у которых DoH или DoT прошёл в вашей сети.</div>`
+    : "Нет серверов с рабочим DoH/DoT: запустите тест на вкладке «Результаты» (с включённой проверкой DoT и DoH).";
+}
+function showScript(title, r) {
+  bkOut = r.script;
+  const b = $("#bkOut"); b.hidden = false;
+  b.innerHTML = `<div class="row2"><h2 style="margin:0">${esc(title)} · записей: ${r.count}</h2><button class="btn" data-bk="copy-out">${svg("copy")}Копировать скрипт</button></div><pre>${esc(r.script)}</pre><h3 style="margin:10px 0 4px;font-size:13px">Прежде чем вставлять</h3><ul class="plain">${(r.notes || []).map(n => `<li>${esc(n)}</li>`).join("")}</ul>`;
+  b.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+const ROUTER_ADV = {
+  public: "Роутер уже пересылает запросы на публичный DNS. Если сайты всё равно подменяются, проверьте, что канал шифруется (DoT/DoH): кнопка ниже.",
+  provider: "Роутер использует DNS провайдера. Включите на нём шифрованный DNS: скрипт ниже и «Игнорировать DNS от провайдера» в параметрах подключения.",
+  unknown: "Определить не удалось. Попробуйте ещё раз или используйте скрипт ниже.",
+  none: "Ваш компьютер обращается к DNS напрямую (не к роутеру). Проверку роутера можно пропустить."
+};
+async function bkAction(what) {
+  try {
+    if (what === "preset") { $("#bkSites").value = BK_PRESET; return; }
+    if (what === "run") {
+      const sites = bkSites();
+      try { localStorage.setItem("pingdns.sites", $("#bkSites").value); } catch { }
+      BK = await api("/api/diag/start", { domains: sites }); renderBk(); fetchBk(); return;
+    }
+    if (what === "router") {
+      const btn = $("#bkRouterBtn"); btn.disabled = true; $("#bkRouter").textContent = "Проверяю…";
+      try {
+        const r = await api("/api/router/check", {});
+        const sys = (S?.results || []).filter(x => x.system).map(x => x.name + " (" + x.id + ")").join(", ");
+        const line = p => `<div class="kv"><span>${esc(p.name)}</span><span class="v">${esc((p.ips || []).join(", ") || p.err || "—")}</span></div>`;
+        $("#bkRouter").className = "";
+        $("#bkRouter").innerHTML = `<div class="muted">DNS вашей сети: ${esc(sys || "—")}</div>` + (r.routers.length ? `<h4 class="sub">Ответ роутера (адрес, с которого запрос дошёл до Akamai)</h4>${r.routers.map(line).join("")}` : "") +
+          `<h4 class="sub">Для сравнения</h4>${r.refs.map(line).join("")}<p><b>${esc(r.detail)}</b></p><p class="muted">${esc(ROUTER_ADV[r.verdict] || "")}</p>`;
+      } finally { btn.disabled = false; }
+      return;
+    }
+    if (what === "script-dns") {
+      const ids = $$("[data-bksrv]:checked").map(e => e.dataset.bksrv);
+      return showScript("Шифрованный DNS для роутера", await api("/api/router/script", { kind: "dns", ids }));
+    }
+    if (what === "script-routes") {
+      const doms = $("#bkDoms").value.split(/[\n,; ]+/).map(s => s.trim()).filter(Boolean);
+      return showScript("Маршруты DNS через " + $("#bkIface").value.trim(), await api("/api/router/script", { kind: "routes", iface: $("#bkIface").value.trim(), domains: doms }));
+    }
+    if (what === "copy-out") return copy(bkOut);
+  } catch (err) { toast(err.message.trim()); }
+}
+document.addEventListener("click", e => { const el = e.target.closest("[data-bk]"); if (el && !el.disabled) bkAction(el.dataset.bk); });
+
 let timer;
 async function tick() {
   clearTimeout(timer);
@@ -575,6 +679,7 @@ async function tick() {
     }
     render();
     if (view === "rules") fetchPx();
+    if (view === "blocks") renderBkSrv();
   } catch { }
   timer = setTimeout(tick, S?.status === "running" ? 600 : 1500);
 }

@@ -26,6 +26,7 @@
       <button data-view="results" class="on"><i data-i="gauge"></i>Результаты</button>
       <button data-view="reco"><i data-i="shield"></i>Рекомендации</button>
       <button data-view="rules"><i data-i="route"></i>Правила <span id="pxDot" class="badge ok" hidden>●</span></button>
+      <button data-view="blocks"><i data-i="radar"></i>Блокировки <span id="bkBadge" class="badge danger" hidden></span></button>
       <button data-view="diag"><i data-i="logs"></i>Диагностика <span id="warnBadge" class="badge danger" hidden></span></button>
       <button data-view="settings"><i data-i="gear"></i>Настройки</button>
     </nav>
@@ -122,6 +123,37 @@
       <div class="savebar"><button id="pxSave" class="btn primary" data-px="save">Сохранить правила</button><span id="pxDirty" class="muted"></span></div>
     </div>
     <div class="card pad"><h2>Журнал запросов</h2><div class="tablewrap"><table style="min-width:760px"><thead><tr><th>Время</th><th>Домен</th><th>Тип</th><th>Правило</th><th>Сервер</th><th class="r">мс</th><th>Итог</th></tr></thead><tbody id="pxLog"></tbody></table></div></div>
+  </section>
+
+  <!-- Блокировки -->
+  <section id="v-blocks" class="view" hidden>
+    <div class="card pad">
+      <h2>Почему не открываются сайты</h2>
+      <div class="muted" style="margin-bottom:8px">PingDNS сравнивает ответ DNS вашей сети с эталоном (DoH/DoT к Cloudflare, Google, Quad9) и проверяет, доходит ли соединение до настоящего адреса. Так видно, чем вызвана проблема: подменой DNS (лечится шифрованным DNS) или блокировкой по IP/SNI (DNS не поможет). Сайты вводятся по одному в строке, не больше 40.</div>
+      <textarea id="bkSites" class="input" rows="4" spellcheck="false"></textarea>
+      <div class="savebar"><button id="bkRun" class="btn primary" data-bk="run"><i data-i="play"></i><span>Проверить</span></button><button class="btn ghost" data-bk="preset">Вернуть пример</button><span id="bkState" class="muted"></span></div>
+      <div class="pbar"><span id="bkBar"></span></div>
+    </div>
+    <div id="bkSummary" class="card dpi" hidden></div>
+    <div class="card" id="bkTable" hidden>
+      <div class="tablewrap"><table style="min-width:900px"><thead><tr><th>Сайт</th><th>DNS: ваша сеть → эталон</th><th>TCP / TLS</th><th>Вердикт</th><th>Что делать</th></tr></thead><tbody id="bkRows"></tbody></table></div>
+    </div>
+    <div class="card pad">
+      <div class="row2"><h2 style="margin:0">Ваш роутер</h2><div class="btns"><button id="bkRouterBtn" class="btn" data-bk="router">Проверить, какой DNS использует роутер</button></div></div>
+      <div id="bkRouter" class="muted" style="margin-top:8px">Покажет, куда роутер пересылает запросы: на публичный DNS или провайдеру. Нужен, если DNS вашего компьютера — адрес роутера (192.168.x.x).</div>
+    </div>
+    <div class="card pad">
+      <h2>Скрипты для роутера Netcraze / Keenetic</h2>
+      <div class="muted" style="margin-bottom:8px">Команды для встроенной консоли. PingDNS ничего сам не отправляет на роутер: вы копируете скрипт и вставляете его сами.</div>
+      <h3 style="margin:10px 0 6px;font-size:13px">Шифрованный DNS на роутере</h3>
+      <div id="bkSrv" class="muted">Сначала запустите тест на вкладке «Результаты».</div>
+      <div class="savebar"><button class="btn" data-bk="script-dns">Показать скрипт DNS</button></div>
+      <h3 style="margin:16px 0 6px;font-size:13px">Маршруты DNS для сайтов, которые не лечатся сменой DNS</h3>
+      <div class="grid2"><label class="field" style="margin:0">Имя подключения (VPN) на роутере <input id="bkIface" class="input" style="width:170px" value="Wireguard0" spellcheck="false"></label>
+      <label class="field" style="margin:0">Домены <input id="bkDoms" class="input" style="width:100%" placeholder="пусто — из проверки выше" spellcheck="false"></label></div>
+      <div class="savebar"><button class="btn" data-bk="script-routes">Показать скрипт маршрутов</button></div>
+    </div>
+    <div class="card pad" id="bkOut" hidden></div>
   </section>
 
   <!-- Диагностика -->
