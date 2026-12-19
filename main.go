@@ -434,6 +434,7 @@ func (a *App) routes(addr, token string) http.Handler {
 		}
 	})
 	a.proxyRoutes(api)
+	a.diagRoutes(api)
 	api("/api/bye", func(w http.ResponseWriter, r *http.Request) { a.byeAt.Store(time.Now().UnixNano()) })
 	api("/api/quit", func(w http.ResponseWriter, r *http.Request) {
 		go func() { time.Sleep(200 * time.Millisecond); os.Exit(0) }()

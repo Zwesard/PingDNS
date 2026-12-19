@@ -291,7 +291,10 @@ func (a *App) diagState() DiagState {
 }
 
 // normDiagDomains проверяет список сайтов: домен вида example.com, не больше 40 штук.
-func normDiagDomains(in []string) ([]string, error) {
+func normDiagDomains(in []string) ([]string, error) { return normDomainList(in, 40) }
+
+// normDomainList чистит список сайтов (URL, www, регистр, повторы) и проверяет, что их не больше max.
+func normDomainList(in []string, max int) ([]string, error) {
 	seen := map[string]bool{}
 	var out []string
 	for _, s := range in {
@@ -315,8 +318,8 @@ func normDiagDomains(in []string) ([]string, error) {
 	if len(out) == 0 {
 		return nil, errors.New("список сайтов пуст")
 	}
-	if len(out) > 40 {
-		return nil, errors.New("не больше 40 сайтов за раз")
+	if len(out) > max {
+		return nil, fmt.Errorf("не больше %d сайтов за раз", max)
 	}
 	return out, nil
 }
