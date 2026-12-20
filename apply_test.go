@@ -151,10 +151,10 @@ func TestResetDNSFlow(t *testing.T) {
 		t.Fatalf("при отказе состояние должно сохраниться: %v", err)
 	}
 	deny = false
-	// в applied есть адаптер 4, а сейчас активен ещё и 7 — сбрасываем оба и убираем наш DoH
+	// в applied есть адаптер 4, а сейчас активен только 7 — сбрасываем оба и убираем наш DoH
 	runPS = func(script string, el bool) (string, error) {
 		if !el {
-			return `[{"alias":"Ethernet","index":4,"static":false,"servers":[]},{"alias":"Wi-Fi","index":7,"static":false,"servers":[]}]`, nil
+			return `[{"alias":"Wi-Fi","index":7,"static":false,"servers":[]}]`, nil
 		}
 		elevated = append(elevated, script)
 		m := regexp.MustCompile(`\$r='([^']+)'`).FindStringSubmatch(script)
@@ -165,7 +165,7 @@ func TestResetDNSFlow(t *testing.T) {
 	if err := a.resetDNS(); err != nil {
 		t.Fatal(err)
 	}
-	if len(elevated) != 1 || !strings.Contains(elevated[0], "@(4,7)") || !strings.Contains(elevated[0], "Remove-DnsClientDohServerAddress") {
+	if len(elevated) != 1 || !strings.Contains(elevated[0], "@(7,4)") || !strings.Contains(elevated[0], "Remove-DnsClientDohServerAddress") {
 		t.Fatalf("%v", elevated)
 	}
 	if a.applied != nil || loadApplied() != nil {
