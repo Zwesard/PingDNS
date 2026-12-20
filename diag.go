@@ -32,6 +32,8 @@ type DiagResult struct {
 	TCP       string   `json:"tcp"`       // ok | timeout | reset | refused | unreach | other | —
 	TLS       string   `json:"tls"`       // ok | reset | timeout | eof | cert | alert | other | —
 	TLSBenign string   `json:"tlsBenign"` // тот же сервер, но с посторонним именем в TLS
+	Frag      string   `json:"frag"`      // только для sni: ok | другой код ошибки | — (проверка с разбиением ClientHello)
+	FragHow   string   `json:"fragHow,omitempty"`
 	Verdict   string   `json:"verdict"`
 	Detail    string   `json:"detail"`
 	Ms        float64  `json:"ms"`
@@ -44,6 +46,8 @@ type Diag struct {
 	Dialer    func(ctx context.Context, network, addr string) (net.Conn, error)
 	Port      string
 	Benign    string // посторонний SNI для сравнения
+	// Prepare вызывается один раз перед проверкой сайтов (проба эталонных каналов); может быть nil.
+	Prepare func(ctx context.Context) []RefChannel
 }
 
 func classifyErr(err error) string {
@@ -126,7 +130,7 @@ func bogonAny(ips []string) bool { return anyBogon(ips) }
 
 func (d *Diag) check(ctx context.Context, domain string) (r DiagResult) {
 	t0 := time.Now()
-	r = DiagResult{Domain: domain, Status: "done", TCP: "—", TLS: "—", TLSBenign: "—", SysIPs: []string{}, RefIPs: []string{}}
+	r = DiagResult{Domain: domain, Status: "done", TCP: "—", TLS: "—", TLSBenign: "—", Frag: "—", SysIPs: []string{}, RefIPs: []string{}}
 	defer func() { r.Ms = float64(time.Since(t0).Microseconds()) / 1000 }()
 
 	if ips, err := d.SysLookup(ctx, domain); err != nil {
@@ -150,14 +154,14 @@ func (d *Diag) check(ctx context.Context, domain string) (r DiagResult) {
 	}
 	if !haveRef && sysBad {
 		r.Verdict = "noref"
-		r.Detail = "DNS вашей сети не вернул адрес (или вернул служебный), а зашифрованные каналы (DoH/DoT) до эталонных серверов не проходят — вероятно, они режутся. Различить подмену DNS и блокировку нельзя."
+		r.Detail = "DNS вашей сети не вернул адрес (или вернул служебный), а зашифрованные каналы (DoH/DoT) до эталонных серверов не проходят — вероятно, они режутся (см. «Эталонные каналы» ниже). Различить подмену DNS и блокировку нельзя."
 		return r
 	}
 	if len(targets) == 0 {
 		r.Verdict, r.Detail = "down", "DNS не вернул адрес, а эталонный канал недоступен: определить причину нельзя."
 		if !haveRef {
 			r.Verdict = "noref"
-			r.Detail = "DNS вашей сети не вернул адрес, а зашифрованные каналы (DoH/DoT) до эталонных серверов не проходят — вероятно, они режутся. Сначала проверьте раздел «Результаты»."
+			r.Detail = "DNS вашей сети не вернул адрес, а зашифрованные каналы (DoH/DoT) до эталонных серверов не проходят — вероятно, они режутся (см. «Эталонные каналы» ниже)."
 		}
 		return r
 	}
@@ -212,6 +216,12 @@ func (d *Diag) check(ctx context.Context, domain string) (r DiagResult) {
 		if r.TLSBenign == "ok" || r.TLSBenign == "alert" || r.TLSBenign == "cert" {
 			r.Verdict = "sni"
 			r.Detail = "Сервер отвечает на запрос с другим именем, но обрывает соединение, когда указано имя этого сайта (" + tlsErr + "): блокировка по SNI (DPI). Смена DNS не поможет."
+			r.Frag, r.FragHow = d.fragTest(ctx, targets[0], domain)
+			if r.Frag == "ok" {
+				r.Detail += " Проверка: если первый пакет TLS разбить на две части (" + r.FragHow + "), соединение проходит, то есть фильтр читает имя из одного пакета. PingDNS этот обход сам не включает."
+			} else {
+				r.Detail += " Проверка с разбиением первого пакета TLS не помогла (" + r.Frag + "): такой простой приём здесь не работает."
+			}
 		} else {
 			r.Verdict = "tls"
 			r.Detail = "Соединение устанавливается, но TLS обрывается и без имени сайта (" + tlsErr + "): фильтрация по IP/DPI или сбой сервера."
@@ -228,6 +238,10 @@ type DiagState struct {
 	Total   int          `json:"total"`
 	Results []DiagResult `json:"results"`
 	RefInfo string       `json:"refInfo"` // каким эталонным каналом пользовались
+	Stage   string       `json:"stage"`   // ref — проверяю эталонные каналы; sites — проверяю сайты; пусто — не запущено/готово
+	// RefChannels — результат пробы эталонных каналов; RefSummary — общий вывод по ним.
+	RefChannels []RefChannel `json:"refChannels"`
+	RefSummary  string       `json:"refSummary"`
 }
 
 type diagRun struct {
@@ -236,6 +250,8 @@ type diagRun struct {
 	results []DiagResult
 	done    int
 	refInfo string
+	stage   string
+	refch   []RefChannel
 }
 
 // RunDiag проверяет домены параллельно (по 6) и складывает результаты по мере готовности.
@@ -246,12 +262,27 @@ func (a *App) RunDiag(d *Diag, domains []string) error {
 		return errors.New("проверка уже идёт")
 	}
 	a.diag.running, a.diag.done, a.diag.refInfo = true, 0, ""
+	a.diag.stage, a.diag.refch = "sites", []RefChannel{}
+	if d.Prepare != nil {
+		a.diag.stage = "ref"
+	}
 	a.diag.results = make([]DiagResult, len(domains))
 	for i, dom := range domains {
-		a.diag.results[i] = DiagResult{Domain: dom, Status: "pending", SysIPs: []string{}, RefIPs: []string{}, TCP: "—", TLS: "—", TLSBenign: "—"}
+		a.diag.results[i] = DiagResult{Domain: dom, Status: "pending", SysIPs: []string{}, RefIPs: []string{}, TCP: "—", TLS: "—", TLSBenign: "—", Frag: "—"}
 	}
 	a.diag.mu.Unlock()
 	go func() {
+		if d.Prepare != nil {
+			pctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			chs := d.Prepare(pctx)
+			cancel()
+			if chs == nil {
+				chs = []RefChannel{}
+			}
+			a.diag.mu.Lock()
+			a.diag.refch, a.diag.stage = chs, "sites"
+			a.diag.mu.Unlock()
+		}
 		jobs := make(chan int)
 		var wg sync.WaitGroup
 		for w := 0; w < 6; w++ {
@@ -278,7 +309,7 @@ func (a *App) RunDiag(d *Diag, domains []string) error {
 		close(jobs)
 		wg.Wait()
 		a.diag.mu.Lock()
-		a.diag.running = false
+		a.diag.running, a.diag.stage = false, ""
 		a.diag.mu.Unlock()
 	}()
 	return nil
@@ -287,7 +318,9 @@ func (a *App) RunDiag(d *Diag, domains []string) error {
 func (a *App) diagState() DiagState {
 	a.diag.mu.Lock()
 	defer a.diag.mu.Unlock()
-	return DiagState{Running: a.diag.running, Done: a.diag.done, Total: len(a.diag.results), Results: append([]DiagResult{}, a.diag.results...), RefInfo: a.diag.refInfo}
+	chs := append([]RefChannel{}, a.diag.refch...)
+	return DiagState{Running: a.diag.running, Done: a.diag.done, Total: len(a.diag.results), Results: append([]DiagResult{}, a.diag.results...), RefInfo: a.diag.refInfo,
+		Stage: a.diag.stage, RefChannels: chs, RefSummary: refSummary(chs)}
 }
 
 // normDiagDomains проверяет список сайтов: домен вида example.com, не больше 40 штук.
@@ -326,16 +359,10 @@ func normDomainList(in []string, max int) ([]string, error) {
 
 // ---------- настоящие источники ответов ----------
 
-// realDiag собирает проверку для настоящей сети: DNS системы + эталон по DoH/DoT.
+// realDiag собирает проверку для настоящей сети: DNS системы + эталон по DoH/DoT (несколько независимых каналов).
 func realDiag() *Diag {
-	var refs = []upstream{
-		{label: "1.1.1.1 · DoH", kind: "doh", addr: "1.1.1.1:443", host: "https://cloudflare-dns.com/dns-query", key: "d1"},
-		{label: "8.8.8.8 · DoH", kind: "doh", addr: "8.8.8.8:443", host: "https://dns.google/dns-query", key: "d2"},
-		{label: "9.9.9.9 · DoH", kind: "doh", addr: "9.9.9.9:443", host: "https://dns.quad9.net/dns-query", key: "d3"},
-		{label: "1.1.1.1 · DoT", kind: "dot", addr: "1.1.1.1:853", host: "one.one.one.one", key: "t1"},
-		{label: "8.8.8.8 · DoT", kind: "dot", addr: "8.8.8.8:853", host: "dns.google", key: "t2"},
-	}
 	px := newProxy(func(string) (Server, *Result, bool) { return Server{}, nil, false })
+	refs := newRefSet(px, refCands())
 	return &Diag{
 		Port:   "443",
 		Benign: "example.com",
@@ -351,31 +378,7 @@ func realDiag() *Diag {
 			sort.Strings(out)
 			return out, nil
 		},
-		RefLookup: func(ctx context.Context, name string) ([]string, string, error) {
-			var last error = errors.New("нет эталонного канала")
-			for _, u := range refs {
-				cctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-				id, pkt := buildQuery(name, TypeA, false)
-				_ = id
-				resp, err := px.exchange(cctx, u, pkt, false)
-				cancel()
-				if err != nil {
-					last = err
-					continue
-				}
-				m, err := parseMsg(resp)
-				if err != nil || m.RCode != 0 || len(m.IPs) == 0 {
-					last = errors.New("пустой ответ")
-					continue
-				}
-				var out []string
-				for _, ip := range m.IPs {
-					out = append(out, ip.String())
-				}
-				sort.Strings(out)
-				return out, u.label, nil
-			}
-			return nil, "", last
-		},
+		RefLookup: refs.lookup,
+		Prepare:   refs.probe,
 	}
 }

@@ -39,8 +39,9 @@ func fakeDiagFactory(t *testing.T) {
 func TestDiagAPI(t *testing.T) {
 	fakeDiagFactory(t)
 	a := &App{}
-	if code, _ := apiCall(t, a, "GET", "/api/diag", ""); code != 200 {
-		t.Fatal(code)
+	code0, body0 := apiCall(t, a, "GET", "/api/diag", "")
+	if code0 != 200 || !strings.Contains(body0, `"refChannels":[]`) || !strings.Contains(body0, `"results":[]`) {
+		t.Fatal(code0, body0)
 	}
 	if code, body := apiCall(t, a, "GET", "/api/diag/start", ""); code != 405 {
 		t.Fatal(code, body)
@@ -182,5 +183,26 @@ func TestRouterScriptAPI(t *testing.T) {
 	}
 	if code, _ := apiCall(t, &App{}, "POST", "/api/router/script", `{"kind":"routes","iface":"wg0"}`); code != 400 {
 		t.Fatal("нет ни диагностики, ни доменов — 400", code)
+	}
+}
+
+func TestNetcrazeNotesWarnAboutDomainDNS(t *testing.T) {
+	has := func(notes []string, subs ...string) bool {
+		for _, n := range notes {
+			ok := true
+			for _, s := range subs {
+				ok = ok && strings.Contains(n, s)
+			}
+			if ok {
+				return true
+			}
+		}
+		return false
+	}
+	if !has(netcrazeRouteNotes, "Не проверено", "Маршруты DNS", "отдельный DNS", "форума") {
+		t.Errorf("в заметках к маршрутам нет предупреждения про отдельный DNS: %v", netcrazeRouteNotes)
+	}
+	if !has(netcrazeDNSNotes, "без привязки к домену", "не проверено") {
+		t.Errorf("в заметках к DNS нет пояснения про привязку к домену: %v", netcrazeDNSNotes)
 	}
 }
