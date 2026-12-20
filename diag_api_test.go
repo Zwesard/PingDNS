@@ -113,15 +113,19 @@ func TestRouterCheckAPI(t *testing.T) {
 	oldL, oldR := routerListFn, routerRefsFn
 	defer func() { routerListFn, routerRefsFn = oldL, oldR }()
 	routerListFn = func() []namedServer { return []namedServer{{"r", "127.0.0.1:" + itoa(router)}} }
-	routerRefsFn = func() []namedServer { return []namedServer{{"Ref", "127.0.0.1:" + itoa(ref)}} }
+	routerRefsFn = func() []namedServer { return []namedServer{{"Google", "127.0.0.1:" + itoa(ref)}} }
+	withOwners(t, map[string]string{"203.0.113.10": "Cloudflare"})
 	code, body := apiCall(t, &App{}, "POST", "/api/router/check", "")
 	if code != 200 {
 		t.Fatal(code, body)
 	}
 	var rep RouterReport
 	json.Unmarshal([]byte(body), &rep)
-	if rep.Verdict != "public" || len(rep.Routers) != 1 {
+	if rep.Verdict != "public" || len(rep.Routers) != 1 || rep.Routers[0].Owner != "Cloudflare" || !rep.Refs[0].Suspect {
 		t.Fatalf("%s", body)
+	}
+	if !strings.Contains(body, `"owner":"Cloudflare"`) || !strings.Contains(body, `"suspect":true`) {
+		t.Fatalf("в JSON нет owner/suspect: %s", body)
 	}
 	routerListFn = func() []namedServer { return []namedServer{} }
 	_, body = apiCall(t, &App{}, "POST", "/api/router/check", "")

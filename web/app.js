@@ -646,9 +646,10 @@ function showScript(title, r) {
   b.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 const ROUTER_ADV = {
-  public: "Роутер уже пересылает запросы на публичный DNS. Если сайты всё равно подменяются, проверьте, что канал шифруется (DoT/DoH): кнопка ниже.",
+  public: "Роутер пересылает запросы на публичный DNS. Шифруется ли канал, этот тест не показывает: проверьте в «Профилях DNS» на роутере, что серверы заданы как DoH или DoT.",
   provider: "Роутер использует DNS провайдера. Включите на нём шифрованный DNS: скрипт ниже и «Игнорировать DNS от провайдера» в параметрах подключения.",
-  unknown: "Определить не удалось. Попробуйте ещё раз или используйте скрипт ниже.",
+  other: "Адрес не опознан: это может быть DNS провайдера или любой другой сервер. Откройте «Профили DNS» на роутере и посмотрите, какие серверы заданы.",
+  unknown: "Определить не удалось. Попробуйте ещё раз или посмотрите настройки DNS на роутере.",
   none: "Ваш компьютер обращается к DNS напрямую (не к роутеру). Проверку роутера можно пропустить."
 };
 async function bkAction(what) {
@@ -664,10 +665,13 @@ async function bkAction(what) {
       try {
         const r = await api("/api/router/check", {});
         const sys = (S?.results || []).filter(x => x.system).map(x => x.name + " (" + x.id + ")").join(", ");
-        const line = p => `<div class="kv"><span>${esc(p.name)}</span><span class="v">${esc((p.ips || []).join(", ") || p.err || "—")}</span></div>`;
+        const line = p => `<div class="kv"><span>${esc(p.name)}</span><span class="v">${esc((p.ips || []).join(", ") || p.err || "—")}${p.owner ? ` <span class="badge ok">${esc(p.owner)}</span>` : ""}${p.suspect ? ` <span class="badge warn" title="Адрес не принадлежит этому серверу">не его адрес</span>` : ""}</span></div>`;
+        const sus = r.refs.filter(x => x.suspect).map(x => x.name);
         $("#bkRouter").className = "";
         $("#bkRouter").innerHTML = `<div class="muted">DNS вашей сети: ${esc(sys || "—")}</div>` + (r.routers.length ? `<h4 class="sub">Ответ роутера (адрес, с которого запрос дошёл до Akamai)</h4>${r.routers.map(line).join("")}` : "") +
-          `<h4 class="sub">Для сравнения</h4>${r.refs.map(line).join("")}<p><b>${esc(r.detail)}</b></p><p class="muted">${esc(ROUTER_ADV[r.verdict] || "")}</p>`;
+          `<h4 class="sub">Для сравнения (обычный DNS по UDP с этого компьютера)</h4>${r.refs.map(line).join("")}` +
+          (sus.length ? `<p class="muted">Ответили адреса, не принадлежащие серверам (${esc(sus.join(", "))}): по UDP такие запросы, похоже, перехватываются, и сравнивать с ними нельзя.</p>` : "") +
+          `<p><b>${esc(r.detail)}</b></p><p class="muted">${esc(ROUTER_ADV[r.verdict] || "")}</p>`;
       } finally { btn.disabled = false; }
       return;
     }
