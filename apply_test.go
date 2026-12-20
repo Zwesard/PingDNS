@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/base64"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -103,5 +104,91 @@ func TestElevatedDenied(t *testing.T) {
 	runPS = func(string, bool) (string, error) { return "", os.ErrPermission }
 	if _, err := runElevated("x", filepath.Join(t.TempDir(), "r")); err == nil || !strings.Contains(err.Error(), "администратора") {
 		t.Fatal(err)
+	}
+}
+
+func TestScriptReset(t *testing.T) {
+	sc := scriptReset([]int{3, 5}, []string{"1.1.1.1"}, "r")
+	for _, want := range []string{"@(3,5)", "-ResetServerAddresses", "Remove-DnsClientDohServerAddress", "@('1.1.1.1')", "Clear-DnsClientCache", "throw $err"} {
+		if !strings.Contains(sc, want) {
+			t.Errorf("нет %q в\n%s", want, sc)
+		}
+	}
+	if strings.Contains(scriptReset([]int{1}, nil, "r"), "Doh") {
+		t.Error("без DoH-адресов записи DoH не трогаем")
+	}
+	if strings.Contains(sc, "-ServerAddresses @") {
+		t.Error("сброс не должен задавать адреса")
+	}
+}
+
+func TestResetDNSFlow(t *testing.T) {
+	dir := t.TempDir()
+	oldRun, oldPath := runPS, appliedPath
+	t.Cleanup(func() { runPS, appliedPath = oldRun, oldPath })
+	appliedPath = func() string { return filepath.Join(dir, "applied.json") }
+	var elevated []string
+	deny := false
+	runPS = func(script string, el bool) (string, error) {
+		if !el {
+			return `[{"alias":"Ethernet","index":4,"static":true,"servers":["1.1.1.1"]}]`, nil
+		}
+		if deny {
+			return "", errors.New("uac")
+		}
+		elevated = append(elevated, script)
+		m := regexp.MustCompile(`\$r='([^']+)'`).FindStringSubmatch(script)
+		os.WriteFile(m[1], []byte("OK"), 0o644)
+		return "", nil
+	}
+	a := &App{status: "idle"}
+	if _, err := a.applyDNS(Server{ID: "1.1.1.1", Name: "CF", IPs: []string{"1.1.1.1"}, DoH: "https://cloudflare-dns.com/dns-query", Port: 53}, true); err != nil {
+		t.Fatal(err)
+	}
+	// отказ в UAC: ничего не стирается
+	deny = true
+	if err := a.resetDNS(); err == nil || a.applied == nil || loadApplied() == nil {
+		t.Fatalf("при отказе состояние должно сохраниться: %v", err)
+	}
+	deny = false
+	// в applied есть адаптер 4, а сейчас активен ещё и 7 — сбрасываем оба и убираем наш DoH
+	runPS = func(script string, el bool) (string, error) {
+		if !el {
+			return `[{"alias":"Ethernet","index":4,"static":false,"servers":[]},{"alias":"Wi-Fi","index":7,"static":false,"servers":[]}]`, nil
+		}
+		elevated = append(elevated, script)
+		m := regexp.MustCompile(`\$r='([^']+)'`).FindStringSubmatch(script)
+		os.WriteFile(m[1], []byte("OK"), 0o644)
+		return "", nil
+	}
+	elevated = nil
+	if err := a.resetDNS(); err != nil {
+		t.Fatal(err)
+	}
+	if len(elevated) != 1 || !strings.Contains(elevated[0], "@(4,7)") || !strings.Contains(elevated[0], "Remove-DnsClientDohServerAddress") {
+		t.Fatalf("%v", elevated)
+	}
+	if a.applied != nil || loadApplied() != nil {
+		t.Fatal("после сброса запись о применении должна исчезнуть")
+	}
+	// без applied тоже работает (например, файл потерян)
+	if err := a.resetDNS(); err != nil {
+		t.Fatal(err)
+	}
+	// нет адаптеров вообще
+	runPS = func(string, bool) (string, error) { return "", errors.New("нет") }
+	if err := a.resetDNS(); err == nil {
+		t.Fatal("без адаптеров должна быть ошибка")
+	}
+}
+
+func TestResetAPI(t *testing.T) {
+	a := &App{}
+	if code, _ := apiCall(t, a, "GET", "/api/reset", ""); code != 405 {
+		t.Fatal(code)
+	}
+	a.busy = true
+	if code, _ := apiCall(t, a, "POST", "/api/reset", ""); code != 409 {
+		t.Fatal("ждали 409", code)
 	}
 }

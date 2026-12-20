@@ -179,6 +179,11 @@
         <textarea id="oCustom" class="input" rows="6" placeholder="1.2.3.4&#10;5.6.7.8"></textarea>
       </div>
     </div>
+    <div class="card pad" id="resetCard" hidden>
+      <h2>DNS Windows</h2>
+      <p class="muted">Если после опытов с DNS или прокси интернет работает странно, верните автоматический DNS (от провайдера или роутера) на всех активных адаптерах. В отличие от «Откатить DNS», здесь всегда включается автоматический режим, а не прежние ручные адреса. Windows запросит права администратора.</p>
+      <div class="savebar"><button id="btnReset" class="btn">Сбросить на автоматический DNS</button></div>
+    </div>
     <div class="card pad">
       <h2>Обновления</h2>
       <div class="field"><span>Установлена версия <b id="curVer">—</b></span><button id="btnCheckUpd" class="btn">Проверить обновления</button></div>

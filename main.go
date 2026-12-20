@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-var Version = "2.2.7"
+var Version = "2.2.8"
 
 //go:embed web
 var webFS embed.FS
@@ -384,6 +384,27 @@ func (a *App) routes(addr, token string) http.Handler {
 			return
 		}
 		a.logf("info", "DNS возвращён к прежним настройкам")
+	})
+	api("/api/reset", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" {
+			http.Error(w, "POST", 405)
+			return
+		}
+		a.mu.Lock()
+		if a.busy {
+			a.mu.Unlock()
+			http.Error(w, "операция уже выполняется", 409)
+			return
+		}
+		a.busy = true
+		a.mu.Unlock()
+		defer func() { a.mu.Lock(); a.busy = false; a.mu.Unlock() }()
+		if err := a.resetDNS(); err != nil {
+			a.logf("warn", "Сброс DNS: %v", err)
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		a.logf("info", "DNS сброшен на автоматический (от провайдера/роутера)")
 	})
 	api("/api/update/check", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" {

@@ -126,6 +126,18 @@ func scriptRevert(ad []Adapter, dohIPs []string, resultPath string) string {
 	return wrapResult(b.String(), resultPath)
 }
 
+// scriptReset ставит автоматический DNS (от DHCP) на указанные адаптеры и убирает наши записи DoH.
+// Адаптер, который не удалось сбросить, пропускается; ошибка — только если не сбросился ни один.
+func scriptReset(indexes []int, dohIPs []string, resultPath string) string {
+	var b strings.Builder
+	b.WriteString("$ok=0; $err=''\nforeach($i in " + psInts(indexes) + ") { try { Set-DnsClientServerAddress -InterfaceIndex $i -ResetServerAddresses -ErrorAction Stop; $ok++ } catch { $err=$_.Exception.Message } }\nif($ok -eq 0){ throw $err }\n")
+	if len(dohIPs) > 0 {
+		b.WriteString("foreach($ip in " + psList(dohIPs) + ") { try { Remove-DnsClientDohServerAddress -ServerAddress $ip -ErrorAction Stop } catch {} }\n")
+	}
+	b.WriteString("Clear-DnsClientCache")
+	return wrapResult(b.String(), resultPath)
+}
+
 func parseAdapters(out []byte) ([]Adapter, error) {
 	s := strings.TrimSpace(strings.TrimPrefix(string(out), "\ufeff"))
 	if s == "" || s == "null" {
@@ -243,6 +255,50 @@ func (a *App) revertDNS() error {
 	}
 	res := newResultPath()
 	if _, err := runElevated(scriptRevert(ap.Adapters, dohIPs, res), res); err != nil {
+		return err
+	}
+	os.Remove(appliedPath())
+	a.mu.Lock()
+	a.applied = nil
+	a.mu.Unlock()
+	return nil
+}
+
+// resetDNS принудительно возвращает автоматический DNS на всех активных физических адаптерах
+// (в отличие от revertDNS, который восстанавливает именно прежние, возможно ручные, настройки).
+func (a *App) resetDNS() error {
+	a.mu.Lock()
+	ap := a.applied
+	a.mu.Unlock()
+	seen := map[int]bool{}
+	var idx []int
+	add := func(i int) {
+		if !seen[i] {
+			seen[i] = true
+			idx = append(idx, i)
+		}
+	}
+	if out, err := runPS(scriptBackup(), false); err == nil {
+		if ad, err := parseAdapters([]byte(out)); err == nil {
+			for _, x := range ad {
+				add(x.Index)
+			}
+		}
+	}
+	var dohIPs []string
+	if ap != nil {
+		for _, x := range ap.Adapters {
+			add(x.Index)
+		}
+		if ap.DoH {
+			dohIPs = ap.IPs
+		}
+	}
+	if len(idx) == 0 {
+		return errors.New("не найдено активных сетевых адаптеров")
+	}
+	res := newResultPath()
+	if _, err := runElevated(scriptReset(idx, dohIPs, res), res); err != nil {
 		return err
 	}
 	os.Remove(appliedPath())

@@ -126,6 +126,7 @@ async function applyUpdate() {
 }
 
 function renderApplied() {
+  $("#resetCard").hidden = S.os !== "windows";
   const b = $("#applied"), a = S.applied;
   b.hidden = !a;
   if (!a) return;
@@ -332,6 +333,15 @@ async function revertDns() {
   try { await api("/api/revert", {}); toast("DNS возвращён"); } catch (err) { toast("Не удалось: " + err.message); }
   tick();
 }
+async function resetDns() {
+  if (!confirm("Сбросить DNS на автоматический на всех активных адаптерах?\n\nИнтернет будет использовать DNS провайдера или роутера. Windows запросит права администратора.")) return;
+  const b = $("#btnReset"); b.disabled = true;
+  toast("Подтвердите запрос Windows (UAC)…");
+  try { await api("/api/reset", {}); toast("DNS сброшен на автоматический"); } catch (err) { toast("Не удалось: " + err.message); }
+  b.disabled = false;
+  tick();
+}
+$("#btnReset").addEventListener("click", resetDns);
 document.addEventListener("keydown", e => e.key === "Escape" && closeDrawer());
 $("#search").addEventListener("input", e => { query = e.target.value; renderRows(); });
 $("#sort").addEventListener("change", e => { sortBy = e.target.value; renderRows(); });
