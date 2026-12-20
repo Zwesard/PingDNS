@@ -574,10 +574,10 @@ const BK_V = {
   ip: ["danger", "Нет связи с адресом", "DNS не поможет: адрес заблокирован или сайт не работает. Нужен VPN или прокси."],
   tls: ["danger", "TLS обрывается", "DNS не поможет: соединение рвётся даже без имени сайта (фильтр или сбой)."],
   cert: ["danger", "Чужой сертификат", "Возможен перехват соединения. Проверьте дату и время на компьютере."],
-  noref: ["warn", "Не определить", "Шифрованный DNS до эталонных серверов не проходит: различить подмену и блокировку нельзя."],
+  noref: ["warn", "Не определить", "Эталонные каналы не отвечают (см. ниже): различить подмену DNS и блокировку нельзя. Попробуйте из другой сети."],
   down: ["warn", "Не определить", "Нет ответа от DNS и от эталона."]
 };
-let BK = null, bkTimer = null, bkOut = "", bkSrvKey = "";
+let BK = null, bkTimer = null, bkOut = "", bkSrvKey = "", bkRefKey = "";
 try { $("#bkSites").value = localStorage.getItem("pingdns.sites") || BK_PRESET; } catch { $("#bkSites").value = BK_PRESET; }
 function bkSites() { return $("#bkSites").value.split(/[\n,; ]+/).map(s => s.trim()).filter(Boolean); }
 function renderBk() {
@@ -585,7 +585,8 @@ function renderBk() {
   const rs = BK.results || [], run = BK.running;
   $("#bkRun").disabled = run;
   $("#bkRun span").textContent = run ? "Проверяю…" : "Проверить";
-  $("#bkState").textContent = BK.total ? (run ? `${BK.done} из ${BK.total}` : "Готово") + (BK.refInfo ? ` · эталон: ${BK.refInfo}` : "") : "";
+  $("#bkState").textContent = BK.total ? (run ? (BK.stage === "ref" ? "Проверяю эталонные каналы…" : `${BK.done} из ${BK.total}`) : "Готово") + (BK.refInfo ? ` · эталон: ${BK.refInfo}` : "") : "";
+  renderBkRef();
   $("#bkBar").style.width = BK.total ? Math.round(100 * BK.done / BK.total) + "%" : "0";
   $("#bkTable").hidden = !rs.length;
   $("#bkRows").innerHTML = rs.map(r => {
@@ -594,20 +595,34 @@ function renderBk() {
     const sys = (r.sysIps || []).slice(0, 2).join(", ") || r.sysErr || "нет ответа";
     const ref = (r.refIps || []).slice(0, 2).join(", ") || "—";
     const benign = r.tlsBenign && r.tlsBenign !== "—" ? `<div class="muted">с другим именем: ${esc(r.tlsBenign)}</div>` : "";
-    return `<tr><td><b>${esc(r.domain)}</b></td><td class="mono">${esc(sys)} → ${esc(ref)}</td><td class="mono">${esc(r.tcp)} / ${esc(r.tls)}${benign}</td><td><span class="badge ${v[0]}">${esc(v[1])}</span></td><td class="muted" title="${esc(r.detail)}">${esc(v[2])}</td></tr>`;
+    const frag = r.verdict !== "sni" || !r.frag || r.frag === "—" ? "" : r.frag === "ok"
+      ? `<div style="color:var(--ok,#20caaa)">Если разбить первый пакет TLS (${esc(r.fragHow)}), соединение проходит.</div>`
+      : `<div>Разбиение первого пакета TLS не помогло (${esc(r.frag)}).</div>`;
+    return `<tr><td><b>${esc(r.domain)}</b></td><td class="mono">${esc(sys)} → ${esc(ref)}</td><td class="mono">${esc(r.tcp)} / ${esc(r.tls)}${benign}</td><td><span class="badge ${v[0]}">${esc(v[1])}</span></td><td class="muted" title="${esc(r.detail)}">${esc(v[2])}${frag}</td></tr>`;
   }).join("");
   const done = rs.filter(r => r.status === "done");
   const cnt = f => done.filter(r => f(r.verdict)).length;
   const ok = cnt(v => v === "ok"), fix = cnt(v => v === "dns"), hard = cnt(v => v === "sni" || v === "ip" || v === "tls" || v === "cert"), unk = cnt(v => v === "noref" || v === "down");
+  const sniN = done.filter(r => r.verdict === "sni").length, fragOk = done.filter(r => r.verdict === "sni" && r.frag === "ok").length;
   const box = $("#bkSummary");
   box.hidden = !done.length || run;
   if (!box.hidden) {
     box.className = "card dpi" + (hard || unk ? " warn" : "");
     box.innerHTML = `<h3>Открывается: ${ok} из ${done.length}</h3><div class="muted">` +
-      [fix ? `Лечится шифрованным DNS: <b>${fix}</b>.` : "", hard ? `Смена DNS не поможет (блокировка по IP, SNI или TLS): <b>${hard}</b>. Для них нужен VPN или обход DPI.` : "", unk ? `Не удалось определить: <b>${unk}</b>.` : "", !fix && !hard && !unk ? "Блокировок не обнаружено." : ""].filter(Boolean).join(" ") + "</div>";
+      [fix ? `Лечится шифрованным DNS: <b>${fix}</b>.` : "", hard ? `Смена DNS не поможет (блокировка по IP, SNI или TLS): <b>${hard}</b>. Для них нужен VPN или обход DPI.` : "", fragOk ? `Разбиение первого пакета TLS помогло для сайтов: <b>${fragOk}</b> из ${sniN} с блокировкой по SNI (это только проверка, PingDNS обход не включает).` : "", unk ? `Не удалось определить: <b>${unk}</b>.` : "", !fix && !hard && !unk ? "Блокировок не обнаружено." : ""].filter(Boolean).join(" ") + "</div>";
   }
   const bad = fix + hard;
   $("#bkBadge").hidden = !bad || run; $("#bkBadge").textContent = bad;
+}
+function renderBkRef() {
+  const chs = (BK && BK.refChannels) || [], box = $("#bkRef");
+  box.hidden = !chs.length;
+  if (!chs.length) { bkRefKey = ""; return; }
+  const ok = chs.filter(c => c.ok).length, key = String(chs.length) + ":" + ok;
+  $("#bkRefSum").textContent = `· работает ${ok} из ${chs.length}`;
+  $("#bkRefRows").innerHTML = (BK.refSummary ? `<tr><td colspan="3"><b>${esc(BK.refSummary)}</b></td></tr>` : "") + chs.map(c =>
+    `<tr><td>${esc(c.label)}${c.noSni ? ' <span class="badge">без SNI</span>' : ""}</td><td class="mono"><span class="badge ${c.ok ? "ok" : "danger"}">${esc(c.tcp)} / ${esc(c.query)}</span></td><td class="muted">${esc(c.hint)}</td></tr>`).join("");
+  if (key !== bkRefKey) { bkRefKey = key; box.open = ok === 0; }
 }
 async function fetchBk() {
   try { BK = await api("/api/diag"); renderBk(); } catch { }

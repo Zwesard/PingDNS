@@ -7,6 +7,8 @@ import (
 	"errors"
 	"net"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -88,6 +90,8 @@ func channelHint(kind, tcp, q string, noSNI bool) string {
 			return "Соединение есть, а ответа нет даже без имени сервера: похоже на фильтрацию по IP или по самому DoH."
 		}
 		return "Соединение есть, а ответа нет: похоже на фильтрацию DoH по имени сервера (SNI) или по IP."
+	case q == "http":
+		return "Сервер ответил ошибкой HTTP: так отвечают прокси, фильтры или сервер, которому не нравится запрос."
 	case q == "empty":
 		return "Сервер ответил, но без адреса."
 	}
@@ -117,7 +121,7 @@ func refSummary(chs []RefChannel) string {
 	case ok == 0:
 		s = "Ни один эталонный канал не отвечает: зашифрованный DNS в вашей сети, похоже, режется целиком. Сравнить ответ DNS с эталоном нельзя; сайты проверяются по адресам, которые отдаёт ваш DNS. Для сравнения запустите проверку из другой сети (например, раздача с телефона)."
 	case ok < len(chs):
-		s = "Работает каналов: " + itoa(ok) + " из " + itoa(len(chs)) + "; сравнение идёт по ним."
+		s = "Работает каналов: " + strconv.Itoa(ok) + " из " + strconv.Itoa(len(chs)) + "; сравнение идёт по ним."
 	default:
 		s = "Все эталонные каналы отвечают."
 	}
@@ -151,6 +155,9 @@ func (s *refSet) ask(ctx context.Context, u upstream, name string) ([]string, st
 	_, pkt := buildQuery(name, TypeA, false)
 	resp, err := s.px.exchange(ctx, u, pkt, false)
 	if err != nil {
+		if strings.HasPrefix(err.Error(), "HTTP ") {
+			return nil, "http"
+		}
 		return nil, classifyErr(err)
 	}
 	m, err := parseMsg(resp)
@@ -165,10 +172,10 @@ func (s *refSet) ask(ctx context.Context, u upstream, name string) ([]string, st
 	return out, "ok"
 }
 
-// probe пробует все каналы параллельно (по 8) и запоминает работающие в порядке списка.
+// probe пробует все каналы параллельно (по 9) и запоминает работающие в порядке списка.
 func (s *refSet) probe(ctx context.Context) []RefChannel {
 	res := make([]RefChannel, len(s.cands))
-	sem := make(chan struct{}, 8)
+	sem := make(chan struct{}, 9)
 	var wg sync.WaitGroup
 	for i, c := range s.cands {
 		wg.Add(1)

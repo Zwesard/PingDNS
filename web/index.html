@@ -129,7 +129,7 @@
   <section id="v-blocks" class="view" hidden>
     <div class="card pad">
       <h2>Почему не открываются сайты</h2>
-      <div class="muted" style="margin-bottom:8px">PingDNS сравнивает ответ DNS вашей сети с эталоном (DoH/DoT к Cloudflare, Google, Quad9) и проверяет, доходит ли соединение до настоящего адреса. Так видно, чем вызвана проблема: подменой DNS (лечится шифрованным DNS) или блокировкой по IP/SNI (DNS не поможет). Сайты вводятся по одному в строке, не больше 40.</div>
+      <div class="muted" style="margin-bottom:8px">PingDNS сравнивает ответ DNS вашей сети с эталоном (зашифрованные DoH/DoT к нескольким независимым публичным серверам) и проверяет, доходит ли соединение до настоящего адреса. Так видно, чем вызвана проблема: подменой DNS (лечится шифрованным DNS) или блокировкой по IP/SNI (DNS не поможет). Сайты вводятся по одному в строке, не больше 40.</div>
       <textarea id="bkSites" class="input" rows="4" spellcheck="false"></textarea>
       <div class="savebar"><button id="bkRun" class="btn primary" data-bk="run"><i data-i="play"></i><span>Проверить</span></button><button class="btn ghost" data-bk="preset">Вернуть пример</button><span id="bkState" class="muted"></span></div>
       <div class="pbar"><span id="bkBar"></span></div>
@@ -138,6 +138,11 @@
     <div class="card" id="bkTable" hidden>
       <div class="tablewrap"><table style="min-width:900px"><thead><tr><th>Сайт</th><th>DNS: ваша сеть → эталон</th><th>TCP / TLS</th><th>Вердикт</th><th>Что делать</th></tr></thead><tbody id="bkRows"></tbody></table></div>
     </div>
+    <details class="card pad" id="bkRef" hidden>
+      <summary style="cursor:pointer"><b>Эталонные каналы</b> <span id="bkRefSum" class="muted"></span></summary>
+      <div class="muted" style="margin:8px 0">Эталон нужен, чтобы узнать настоящий адрес сайта в обход DNS вашей сети. Здесь видно, какие зашифрованные каналы до публичных серверов у вас проходят и как именно режутся остальные. Это признаки, а не доказательства.</div>
+      <div class="tablewrap"><table style="min-width:640px"><thead><tr><th>Канал</th><th>TCP / ответ</th><th>Что это значит</th></tr></thead><tbody id="bkRefRows"></tbody></table></div>
+    </details>
     <div class="card pad">
       <div class="row2"><h2 style="margin:0">Ваш роутер</h2><div class="btns"><button id="bkRouterBtn" class="btn" data-bk="router">Проверить, какой DNS использует роутер</button></div></div>
       <div id="bkRouter" class="muted" style="margin-top:8px">Покажет, куда роутер пересылает запросы: на публичный DNS или провайдеру. Нужен, если DNS вашего компьютера — адрес роутера (192.168.x.x).</div>

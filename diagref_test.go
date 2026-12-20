@@ -191,6 +191,7 @@ func TestChannelHint(t *testing.T) {
 		{"dot", "refused", "—", false, "Порт закрыт"},
 		{"doh", "ok", "cert", false, "подмена"},
 		{"doh", "ok", "empty", false, "без адреса"},
+		{"doh", "ok", "http", false, "ошибкой HTTP"},
 		{"doh", "ok", "other", false, "other"},
 	}
 	for _, c := range cases {
@@ -224,9 +225,16 @@ func TestRefSummary(t *testing.T) {
 	}
 }
 
-func startDoHTest(t *testing.T, cert tls.Certificate) string {
+func startDoHTest(t *testing.T, cert tls.Certificate) string { return startDoHStatus(t, cert, 0) }
+
+// startDoHStatus — тестовый DoH; status != 0 — отвечает этим HTTP-кодом вместо DNS-ответа.
+func startDoHStatus(t *testing.T, cert tls.Certificate, status int) string {
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q, _ := io.ReadAll(r.Body)
+		if status != 0 {
+			http.Error(w, "no", status)
+			return
+		}
 		w.Header().Set("Content-Type", "application/dns-message")
 		w.Write(mockReplyOpts(q, false, false))
 	}))
@@ -243,6 +251,7 @@ func TestRefSetProbeAndLookup(t *testing.T) {
 	dotOK := "127.0.0.1:" + itoa(startDoT(t, cert))
 	dohOK := startDoHTest(t, cert)
 	dotRST := startTLSMid(t, cert, func([]byte) bool { return true }) // обрывает рукопожатие
+	dohFilter := startDoHStatus(t, cert, 403)                         // как прокси или фильтр, который отвечает ошибкой
 	closed := "127.0.0.1:1"
 	mk := func(label, kind, addr, host string, nosni bool) refCand {
 		return refCand{u: upstream{label: label, kind: kind, addr: addr, host: host, key: label}, noSNI: nosni}
@@ -252,6 +261,7 @@ func TestRefSetProbeAndLookup(t *testing.T) {
 		mk("DoT со сбросом", "dot", dotRST, "dot.test", false),
 		mk("рабочий DoT", "dot", dotOK, "dot.test", false),
 		mk("рабочий DoH", "doh", dohOK, "https://doh.test/dns-query", false),
+		mk("DoH с ошибкой", "doh", dohFilter, "https://doh.test/dns-query", false),
 	}
 	px := newProxy(func(string) (Server, *Result, bool) { return Server{}, nil, false })
 	rs := newRefSet(px, cands)
@@ -260,8 +270,11 @@ func TestRefSetProbeAndLookup(t *testing.T) {
 		t.Fatalf("без пробы: %v %q %v", ips, label, err)
 	}
 	chs := rs.probe(context.Background())
-	if len(chs) != 4 {
+	if len(chs) != 5 {
 		t.Fatal(len(chs))
+	}
+	if chs[4].OK || chs[4].Query != "http" || !strings.Contains(chs[4].Hint, "HTTP") {
+		t.Errorf("DoH с ошибкой: %+v", chs[4])
 	}
 	if chs[0].OK || chs[0].TCP != "refused" || !strings.Contains(chs[0].Hint, "Порт закрыт") {
 		t.Errorf("мёртвый: %+v", chs[0])
